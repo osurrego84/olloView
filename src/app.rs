@@ -140,6 +140,8 @@ enum ConfirmAction {
     DeleteRequest(u64, u64),
     DeleteFolder(u64, String),
     CloseTab(usize),
+    /// Cerrar todas las pestañas salvo la indicada (None = todas).
+    CloseTabs(Option<Opened>),
     ClearHistory,
 }
 
@@ -440,10 +442,12 @@ fn theme_visuals(dark: bool) -> egui::Visuals {
     w.hovered.bg_stroke = Stroke::new(1.0, if dark { YELLOW } else { INK });
     w.hovered.fg_stroke = Stroke::new(1.5, text);
     w.hovered.corner_radius = round;
-    w.active.weak_bg_fill = YELLOW;
-    w.active.bg_fill = YELLOW;
-    w.active.bg_stroke = Stroke::new(1.0, INK);
-    w.active.fg_stroke = Stroke::new(2.0, INK);
+    // egui usa el color de texto de «active» también para todo el texto en negrita (strong):
+    // en oscuro debe ser claro o los títulos se pierden sobre el fondo.
+    w.active.weak_bg_fill = if dark { rgb(78, 70, 30) } else { YELLOW };
+    w.active.bg_fill = w.active.weak_bg_fill;
+    w.active.bg_stroke = Stroke::new(1.0, if dark { YELLOW } else { INK });
+    w.active.fg_stroke = Stroke::new(2.0, if dark { rgb(250, 250, 248) } else { INK });
     w.active.corner_radius = round;
     w.open.weak_bg_fill = if dark { rgb(60, 57, 54) } else { YELLOW_SOFT };
     w.open.bg_stroke = Stroke::new(1.0, if dark { YELLOW } else { INK });
@@ -2025,6 +2029,32 @@ impl OlloViewApp {
         self.load_tab(next.min(self.tabs.len() - 1));
     }
 
+    /// Cierra todas las pestañas salvo `keep` (None = todas). Si alguna de las que se cierran
+    /// tiene cambios sin guardar, pregunta antes (salvo `force`).
+    fn close_many(&mut self, keep: Option<Opened>, force: bool) {
+        self.sync_active();
+        let closing: Vec<_> = self.tabs.iter().filter(|t| Some(t.opened) != keep).collect();
+        let n = closing.len();
+        if n == 0 {
+            return;
+        }
+        let dirty = closing.iter().filter(|t| t.dirty).count();
+        if dirty > 0 && !force {
+            self.dialog = Some(Dialog::Confirm {
+                message: if dirty == 1 {
+                    "Una de las pestañas tiene cambios sin guardar. ¿Cerrarlas y descartarlos?".to_string()
+                } else {
+                    format!("{dirty} pestañas tienen cambios sin guardar. ¿Cerrarlas y descartarlos?")
+                },
+                action: ConfirmAction::CloseTabs(keep),
+            });
+            return;
+        }
+        self.close_tabs_where(|o| Some(o) != keep);
+        let detail = if n == 1 { "Se cerró 1 pestaña.".to_string() } else { format!("Se cerraron {n} pestañas.") };
+        self.notify(true, if keep.is_some() { "Pestañas cerradas" } else { "Todas las pestañas cerradas" }, detail);
+    }
+
     /// Cierra (sin preguntar) las pestañas que cumplan `pred`.
     fn close_tabs_where(&mut self, pred: impl Fn(Opened) -> bool) {
         self.sync_active();
@@ -2372,6 +2402,7 @@ impl OlloViewApp {
                 self.persist();
             }
             ConfirmAction::CloseTab(i) => self.close_tab(i, true),
+            ConfirmAction::CloseTabs(keep) => self.close_many(keep, true),
             ConfirmAction::ClearHistory => {
                 self.history.entries.clear();
                 self.close_tabs_where(|o| matches!(o, Opened::History(_)));
@@ -2439,20 +2470,17 @@ impl OlloViewApp {
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.side_tab,
-                SideTab::Collections,
-                RichText::new("\u{E24A} Colecciones").strong(),
-            );
-            ui.selectable_value(
-                &mut self.side_tab,
-                SideTab::History,
-                RichText::new(format!(
-                    "\u{E1A0} Historial ({})",
-                    self.history.entries.len()
-                ))
-                .strong(),
-            );
+            // Negrita con color explícito: oscuro sobre la pastilla amarilla, normal si no está elegida.
+            let tab = |ui: &egui::Ui, text: String, on: bool| {
+                let t = RichText::new(text).strong();
+                if on { t.color(INK) } else { t.color(ui.visuals().text_color()) }
+            };
+            let on = self.side_tab == SideTab::Collections;
+            let t = tab(ui, "\u{E24A} Colecciones".into(), on);
+            ui.selectable_value(&mut self.side_tab, SideTab::Collections, t);
+            let on = self.side_tab == SideTab::History;
+            let t = tab(ui, format!("\u{E1A0} Historial ({})", self.history.entries.len()), on);
+            ui.selectable_value(&mut self.side_tab, SideTab::History, t);
         });
         ui.add_space(4.0);
         ui.add(
@@ -2744,8 +2772,17 @@ impl OlloViewApp {
                                 _ => String::new(),
                             }
                         );
+                        let time = history::time_label(e.timestamp);
                         let r = ui
-                            .selectable_label(selected, short_url(&req.url, 34))
+                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(6.0);
+                                ui.small(RichText::new(time).weak());
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(egui::Button::selectable(selected, short_url(&req.url, 60)).truncate())
+                                })
+                                .inner
+                            })
+                            .inner
                             .on_hover_text(tip);
                         if r.clicked() {
                             actions.push(Action::Open(Opened::History(e.id)));
@@ -2759,9 +2796,6 @@ impl OlloViewApp {
                                 actions.push(Action::DeleteHistory(e.id));
                                 ui.close();
                             }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.small(RichText::new(history::time_label(e.timestamp)).weak());
                         });
                     });
                 }
@@ -2826,7 +2860,7 @@ impl OlloViewApp {
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
-        let mut to_vault: Option<usize> = None;
+        let mut to_vault: Vec<usize> = Vec::new();
         let mut removed_header: Option<KeyValue> = None;
         let mut changed = false;
         let mut save = false;
@@ -3021,52 +3055,94 @@ impl OlloViewApp {
                         .on_disabled_hover_text("La bóveda está vacía: crea secretos en Herramientas → Bóveda de secretos");
                     });
                 });
-                changed |= kv_table_vault(ui, "headers", &mut draft.headers, Some(&self.store), &mut removed_header);
-                // Headers con datos privados escritos a la vista: se ofrece pasarlos a la bóveda.
-                for (i, h) in draft.headers.iter().enumerate() {
-                    if h.key.trim().is_empty()
-                        || h.value.trim().is_empty()
-                        || h.value.contains("{{")
-                        || !vault::looks_private(&h.key)
-                    {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.colored_label(status_color(ui.visuals().dark_mode, 400), format!("\u{E4E0} «{}» parece un dato privado y está a la vista.", h.key.trim()));
-                        if ui
-                            .add(egui::Button::new(format!("\u{E2FA} Mover a la bóveda")))
-                            .on_hover_text("Guarda el valor cifrado (AES-256-GCM) y deja {{vault:nombre}} en el header")
-                            .clicked()
-                        {
-                            to_vault = Some(i);
-                        }
-                    });
+                // Headers con datos privados escritos a la vista: una sola tarjeta encima de la tabla,
+                // con un botón por header, en vez de una línea suelta por cada uno.
+                let private: Vec<(usize, String)> = draft
+                    .headers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| {
+                        !h.key.trim().is_empty()
+                            && !h.value.trim().is_empty()
+                            && !h.value.contains("{{")
+                            && vault::looks_private(&h.key)
+                    })
+                    .map(|(i, h)| (i, h.key.trim().to_string()))
+                    .collect();
+                if !private.is_empty() {
+                    ui.add_space(6.0);
+                    let dark = ui.visuals().dark_mode;
+                    egui::Frame::new()
+                        .stroke(egui::Stroke::new(1.0, YELLOW))
+                        .fill(if dark { ui.visuals().faint_bg_color } else { YELLOW_SOFT })
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            // Una sola línea (se parte solo si no cabe) para no quitarle alto a la tabla.
+                            ui.horizontal_wrapped(|ui| {
+                                let n = private.len();
+                                ui.label(egui::RichText::new("\u{E4E0}").size(16.0).color(accent_ink(dark)));
+                                ui.label(if n == 1 {
+                                    "1 header privado a la vista:".to_string()
+                                } else {
+                                    format!("{n} headers privados a la vista:")
+                                })
+                                .on_hover_text("Muévelos a la bóveda: se guardan cifrados (AES-256-GCM) y en el header queda {{vault:nombre}}.");
+                                for (i, key) in &private {
+                                    if ui
+                                        .small_button(format!("\u{E2FA} {key}"))
+                                        .on_hover_text(format!("Mover «{key}» a la bóveda"))
+                                        .clicked()
+                                    {
+                                        to_vault = vec![*i];
+                                    }
+                                }
+                                if n > 1
+                                    && ui
+                                        .add(egui::Button::new(egui::RichText::new("Mover todos a la bóveda").color(Color32::BLACK).small()).fill(YELLOW))
+                                        .on_hover_text("Mueve todos estos headers a la bóveda")
+                                        .clicked()
+                                {
+                                    to_vault = private.iter().map(|(i, _)| *i).collect();
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
                 }
-                if let Some(p) = &resolved {
-                    let auto: Vec<&(String, String)> = p
-                        .headers
-                        .iter()
-                        .filter(|(k, _)| {
-                            !draft
-                                .headers
-                                .iter()
-                                .any(|h| h.enabled && h.key.trim().eq_ignore_ascii_case(k))
-                        })
-                        .collect();
-                    if !auto.is_empty() {
-                        ui.add_space(6.0);
+
+                // Headers que se añaden solos (auth, colección…): una línea compacta al pie.
+                let auto: Vec<(String, String)> = resolved
+                    .as_ref()
+                    .map(|p| {
+                        p.headers
+                            .iter()
+                            .filter(|(k, _)| !draft.headers.iter().any(|h| h.enabled && h.key.trim().eq_ignore_ascii_case(k)))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Reserva el alto de esa línea para que la tabla no la empuje fuera del área.
+                let reserve = if auto.is_empty() { 0.0 } else { 30.0 };
+                let table_h = (ui.available_height() - reserve).max(80.0);
+                ui.allocate_ui(egui::vec2(ui.available_width(), table_h), |ui| {
+                    changed |= kv_table_vault(ui, "headers", &mut draft.headers, Some(&self.store), &mut removed_header);
+                });
+                if !auto.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
                         ui.weak("Se añaden automáticamente:");
-                        for (k, v) in auto {
-                            let v = if v.contains("{{vault:") {
-                                format!("\u{E2FA} {v}  (de la bóveda, cifrado)")
+                        for (k, v) in &auto {
+                            let tip = if v.contains("{{vault:") {
+                                "De la bóveda, cifrado".to_string()
                             } else if k.eq_ignore_ascii_case("authorization") {
                                 "••••••".to_string()
                             } else {
                                 v.clone()
                             };
-                            ui.weak(format!("   {k}: {v}"));
+                            ui.weak(k.as_str()).on_hover_text(tip);
                         }
-                    }
+                    });
                 }
             }
             Tab::Body => {
@@ -3110,17 +3186,7 @@ impl OlloViewApp {
                         ui.weak("Este request no tiene body.");
                     }
                     BodyMode::Raw => {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            changed |= ui
-                                .add(
-                                    TextEdit::multiline(&mut draft.body)
-                                        .code_editor()
-                                        .hint_text("{ \"clave\": \"valor\" }")
-                                        .desired_rows(18)
-                                        .desired_width(f32::INFINITY),
-                                )
-                                .changed();
-                        });
+                        changed |= body_code_editor(ui, &mut draft.body, draft.raw_type);
                     }
                     BodyMode::UrlEncoded => {
                         changed |= kv_table(ui, "urlencoded", &mut draft.urlencoded)
@@ -3130,9 +3196,13 @@ impl OlloViewApp {
             }
         }
 
-        if let Some(i) = to_vault {
-            self.move_header_to_vault(i);
+        if !to_vault.is_empty() {
+            let moved: Vec<String> = to_vault.iter().filter_map(|&i| self.move_header_to_vault(i)).collect();
             changed = true;
+            if !moved.is_empty() {
+                let list = moved.iter().map(|k| format!("«{k}»")).collect::<Vec<_>>().join(", ");
+                self.notify(true, "Movido a la bóveda", format!("{list} {}. Guarda el request (Ctrl+S) para quitar el valor de la colección.", if moved.len() == 1 { "quedó cifrado" } else { "quedaron cifrados" }));
+            }
         }
         if let Some(h) = removed_header {
             let name = if h.key.trim().is_empty() { "El header".to_string() } else { format!("«{}»", h.key.trim()) };
@@ -4335,6 +4405,12 @@ impl eframe::App for OlloViewApp {
         }
         if self.dialog.is_none()
             && !self.tabs.is_empty()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::W))
+        {
+            self.close_many(None, false);
+        }
+        if self.dialog.is_none()
+            && !self.tabs.is_empty()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::W))
         {
             self.close_tab(self.active, false);
@@ -4420,8 +4496,8 @@ impl eframe::App for OlloViewApp {
                     .resizable(true)
                     .default_size((h * 0.55).max(200.0))
                     .min_size((h * 0.3).max(160.0))
-                    // Deja al menos 300 px para el editor del request (URL, pestañas y al menos dos filas).
-                    .max_size((h - 300.0).max(160.0))
+                    // Deja al menos 380 px para el editor del request (URL, pestañas, avisos y varias filas).
+                    .max_size((h - 380.0).max(160.0))
                     .show(ui, |ui| {
                         // Sin esto el panel se encoge al contenido (p. ej. «Pulsa Enviar…») y se queda pequeño.
                         ui.set_min_height(ui.max_rect().height());
@@ -4448,7 +4524,52 @@ impl OlloViewApp {
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let mut activate = None;
         let mut close = None;
+        // Cerrar varias: Some(None) = todas; Some(Some(o)) = todas menos `o`.
+        let mut close_many: Option<Option<Opened>> = None;
         let dark = ui.visuals().dark_mode;
+        let many = self.tabs.len() > 1;
+        ui.horizontal(|ui| {
+        // Botón fijo a la derecha (no se va con el scroll de las pestañas).
+        if many {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(format!("\u{E4F6} Cerrar todas ({})", self.tabs.len()))
+                    .on_hover_text("Cierra todas las pestañas (Ctrl+Shift+W). Si alguna tiene cambios sin guardar, te pregunta antes.")
+                    .clicked()
+                {
+                    close_many = Some(None);
+                }
+                ui.separator();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.tab_strip(ui, dark, &mut activate, &mut close, &mut close_many);
+                });
+            });
+        } else {
+            self.tab_strip(ui, dark, &mut activate, &mut close, &mut close_many);
+        }
+        });
+        if let Some(keep) = close_many {
+            self.close_many(keep, false);
+        } else if let Some(i) = activate {
+            self.activate(i);
+        }
+        if close_many.is_none() {
+            if let Some(i) = close {
+                self.close_tab(i, false);
+            }
+        }
+    }
+
+    /// Las pestañas en sí, con scroll horizontal si no caben.
+    fn tab_strip(
+        &self,
+        ui: &mut egui::Ui,
+        dark: bool,
+        activate: &mut Option<usize>,
+        close: &mut Option<usize>,
+        close_many: &mut Option<Option<Opened>>,
+    ) {
+        let many = self.tabs.len() > 1;
         egui::ScrollArea::horizontal()
             .id_salt("tabs-scroll")
             .show(ui, |ui| {
@@ -4471,7 +4592,8 @@ impl OlloViewApp {
                             0.0,
                             egui::TextFormat::simple(
                                 font.clone(),
-                                method_color(dark, &draft.method),
+                                // Sobre la pastilla amarilla el verde/azul del método no se lee.
+                                if is_active { INK } else { method_color(dark, &draft.method) },
                             ),
                         );
                         let mut name: String = draft.name.chars().take(28).collect();
@@ -4489,7 +4611,7 @@ impl OlloViewApp {
                             6.0,
                             egui::TextFormat::simple(
                                 TextStyle::Body.resolve(ui.style()),
-                                ui.visuals().text_color(),
+                                if is_active { INK } else { ui.visuals().text_color() },
                             ),
                         );
                         let r = ui.selectable_label(is_active, job).on_hover_text(
@@ -4500,28 +4622,36 @@ impl OlloViewApp {
                             },
                         );
                         if r.clicked() {
-                            activate = Some(i);
+                            *activate = Some(i);
                         }
                         if r.middle_clicked() {
-                            close = Some(i);
+                            *close = Some(i);
                         }
+                        r.context_menu(|ui| {
+                            if ui.button("\u{E4F6} Cerrar").clicked() {
+                                *close = Some(i);
+                                ui.close();
+                            }
+                            if ui.add_enabled(many, egui::Button::new("Cerrar las demás")).clicked() {
+                                *close_many = Some(Some(t.opened));
+                                ui.close();
+                            }
+                            if ui.add_enabled(many, egui::Button::new("Cerrar todas").shortcut_text("Ctrl+Shift+W")).clicked() {
+                                *close_many = Some(None);
+                                ui.close();
+                            }
+                        });
                         if ui
                             .small_button("\u{E4F6}")
-                            .on_hover_text("Cerrar (Ctrl+W)")
+                            .on_hover_text("Cerrar (Ctrl+W) · clic derecho en la pestaña para cerrar varias")
                             .clicked()
                         {
-                            close = Some(i);
+                            *close = Some(i);
                         }
                         ui.separator();
                     }
                 });
             });
-        if let Some(i) = activate {
-            self.activate(i);
-        }
-        if let Some(i) = close {
-            self.close_tab(i, false);
-        }
     }
 
     // ---------- Pruebas de rendimiento ----------
@@ -4550,15 +4680,14 @@ impl OlloViewApp {
     }
 
     /// Pasa el valor de un header del request abierto a la bóveda (cifrado) y deja {{vault:nombre}}.
-    fn move_header_to_vault(&mut self, i: usize) {
-        let Some(h) = self.draft.as_ref().and_then(|d| d.headers.get(i)).cloned() else {
-            return;
-        };
+    /// Cifra el valor del header `i` en la bóveda y deja `{{vault:nombre}}`; devuelve el header movido.
+    fn move_header_to_vault(&mut self, i: usize) -> Option<String> {
+        let h = self.draft.as_ref().and_then(|d| d.headers.get(i)).cloned()?;
         let encrypted = match vault::encrypt(h.value.trim()) {
             Ok(v) => v,
             Err(e) => {
-                self.status = format!("\u{E4E0} {e}");
-                return;
+                self.notify(false, "No se pudo mover a la bóveda", e.to_string());
+                return None;
             }
         };
         let base = vault::clean_name(h.key.trim());
@@ -4581,10 +4710,7 @@ impl OlloViewApp {
             d.headers[i].value = format!("{{{{vault:{name}}}}}");
         }
         self.persist();
-        self.status = format!(
-            "\u{E2FA} «{}» guardado cifrado en la bóveda como {{{{vault:{name}}}}}. Guarda el request (Ctrl+S) para quitar el valor de la colección.",
-            h.key.trim()
-        );
+        Some(h.key.trim().to_string())
     }
 
     /// Menú principal: Archivo, Ver, Herramientas y Ayuda.
@@ -4601,6 +4727,7 @@ impl OlloViewApp {
         let mut run: Option<u64> = None;
         let mut save = false;
         let mut close_tab = false;
+        let mut close_all = false;
         let mut theme = false;
         let mut perf = false;
         let mut code = false;
@@ -4648,6 +4775,10 @@ impl OlloViewApp {
                     !self.tabs.is_empty(),
                 ) {
                     close_tab = true;
+                    ui.close();
+                }
+                if shortcut(ui, "\u{E4F6} Cerrar todas las pestañas", "Ctrl+Shift+W", !self.tabs.is_empty()) {
+                    close_all = true;
                     ui.close();
                 }
                 ui.separator();
@@ -4763,6 +4894,9 @@ impl OlloViewApp {
         }
         if save {
             self.save();
+        }
+        if close_all {
+            self.close_many(None, false);
         }
         if close_tab {
             self.close_tab(self.active, false);
@@ -5674,6 +5808,68 @@ fn scripts_editor(
 }
 
 /// Colorea JavaScript: palabras clave, textos, números, comentarios y `pm` / `console`.
+/// Editor del body en modo Raw: colores como en la respuesta (JSON, XML, HTML, JavaScript)
+/// y números de línea a la izquierda. Las líneas no se parten, así el número siempre cuadra.
+fn body_code_editor(ui: &mut egui::Ui, body: &mut String, raw: RawType) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let pal = format::palette(dark);
+    let font = TextStyle::Monospace.resolve(ui.style());
+    let fmt = match raw {
+        RawType::Json => Some(format::BodyFormat::Json),
+        RawType::Xml => Some(format::BodyFormat::Xml),
+        RawType::Html => Some(format::BodyFormat::Html),
+        RawType::JavaScript => None,
+        // Texto: si parece JSON o XML se colorea igual.
+        RawType::Text => Some(format::detect(None, body)),
+    };
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+        let mut job = match fmt {
+            Some(f) => format::highlight(f, text.as_str(), font.clone(), pal),
+            None => js_highlight(text.as_str(), font.clone(), dark, pal.text),
+        };
+        job.wrap.max_width = f32::INFINITY;
+        ui.ctx().fonts_mut(|f| f.layout_job(job))
+    };
+    let lines = body.split('\n').count().max(1);
+    let gutter: String = (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            egui::ScrollArea::both().auto_shrink([false, false]).min_scrolled_height(0.0).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // Mismo margen superior que el TextEdit para que los números cuadren con las líneas.
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(gutter).font(font.clone()).color(pal.gutter))
+                                .selectable(false)
+                                .halign(Align::Max),
+                        );
+                    });
+                    ui.separator();
+                    changed |= ui
+                        .add(
+                            TextEdit::multiline(body)
+                                .code_editor()
+                                .frame(egui::Frame::NONE)
+                                .hint_text("{ \"clave\": \"valor\" }")
+                                .desired_rows(18)
+                                .lock_focus(true)
+                                .desired_width(f32::INFINITY)
+                                .layouter(&mut layouter),
+                        )
+                        .changed();
+                });
+            });
+        });
+    changed
+}
+
 fn js_highlight(code: &str, font: egui::FontId, dark: bool, base: Color32) -> LayoutJob {
     const KEYWORDS: &[&str] = &[
         "async",
