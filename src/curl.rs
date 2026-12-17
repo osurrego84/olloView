@@ -14,21 +14,88 @@ pub struct ParsedCurl {
 
 /// Opciones de curl que llevan un valor y que no usamos (se ignoran junto a su valor).
 const FLAGS_WITH_VALUE: &[&str] = &[
-    "-o", "--output", "-m", "--max-time", "--connect-timeout", "-x", "--proxy", "-w",
-    "--write-out", "--cacert", "--capath", "--cert", "-E", "--key", "-T", "--upload-file",
-    "--retry", "--limit-rate", "-r", "--range", "-c", "--cookie-jar", "-K", "--config",
-    "--resolve", "--interface", "-U", "--proxy-user", "--max-redirs", "--cert-type",
-    "--key-type", "--ciphers", "--dns-servers", "--retry-delay", "--retry-max-time",
-    "-y", "--speed-time", "-Y", "--speed-limit", "-z", "--time-cond", "--trace",
-    "--trace-ascii", "--stderr", "--connect-to", "--noproxy",
+    "-o",
+    "--output",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "-x",
+    "--proxy",
+    "-w",
+    "--write-out",
+    "--cacert",
+    "--capath",
+    "--cert",
+    "-E",
+    "--key",
+    "-T",
+    "--upload-file",
+    "--retry",
+    "--limit-rate",
+    "-r",
+    "--range",
+    "-c",
+    "--cookie-jar",
+    "-K",
+    "--config",
+    "--resolve",
+    "--interface",
+    "-U",
+    "--proxy-user",
+    "--max-redirs",
+    "--cert-type",
+    "--key-type",
+    "--ciphers",
+    "--dns-servers",
+    "--retry-delay",
+    "--retry-max-time",
+    "-y",
+    "--speed-time",
+    "-Y",
+    "--speed-limit",
+    "-z",
+    "--time-cond",
+    "--trace",
+    "--trace-ascii",
+    "--stderr",
+    "--connect-to",
+    "--noproxy",
 ];
 
 /// Opciones sin valor que no afectan al request guardado.
 const SILENT_FLAGS: &[&str] = &[
-    "-L", "--location", "-k", "--insecure", "-s", "--silent", "-S", "--show-error", "-v",
-    "--verbose", "-i", "--include", "--compressed", "-f", "--fail", "-#", "--progress-bar",
-    "-N", "--no-buffer", "--http1.1", "--http2", "--http2-prior-knowledge", "--http3",
-    "-g", "--globoff", "-O", "--remote-name", "-sS", "-sL", "-Ls", "-sSL", "-fsSL",
+    "-L",
+    "--location",
+    "-k",
+    "--insecure",
+    "-s",
+    "--silent",
+    "-S",
+    "--show-error",
+    "-v",
+    "--verbose",
+    "-i",
+    "--include",
+    "--compressed",
+    "-f",
+    "--fail",
+    "-#",
+    "--progress-bar",
+    "-N",
+    "--no-buffer",
+    "--http1.1",
+    "--http2",
+    "--http2-prior-knowledge",
+    "--http3",
+    "-g",
+    "--globoff",
+    "-O",
+    "--remote-name",
+    "-sS",
+    "-sL",
+    "-Ls",
+    "-sSL",
+    "-fsSL",
 ];
 
 pub fn parse(input: &str) -> Result<ParsedCurl, String> {
@@ -36,7 +103,11 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
     if input.is_empty() {
         return Err("Pega un comando cURL.".into());
     }
-    let normalized = if looks_like_cmd(input) { strip_cmd_carets(input) } else { input.to_string() };
+    let normalized = if looks_like_cmd(input) {
+        strip_cmd_carets(input)
+    } else {
+        input.to_string()
+    };
     let tokens = tokenize(&normalized)?;
 
     let mut idx = 0;
@@ -44,7 +115,11 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
         idx += 1;
     }
     let program = tokens.get(idx).ok_or("Pega un comando cURL.")?;
-    let program = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let program = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
     if program != "curl" && program != "curl.exe" {
         return Err("El comando debe empezar por «curl».".into());
     }
@@ -85,7 +160,10 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
             if let Some(v) = attached {
                 return Ok(v);
             }
-            let v = tokens.get(idx).cloned().ok_or_else(|| format!("Falta el valor de {flag}."))?;
+            let v = tokens
+                .get(idx)
+                .cloned()
+                .ok_or_else(|| format!("Falta el valor de {flag}."))?;
             idx += 1;
             Ok(v)
         };
@@ -102,7 +180,9 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
                     ignored.push(format!("-H {h}"));
                 }
             }
-            "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => data.push(value(attached)?),
+            "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
+                data.push(value(attached)?)
+            }
             "--data-urlencode" => data.push(urlencode_field(&value(attached)?)),
             "--json" => {
                 data.push(value(attached)?);
@@ -112,7 +192,8 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
             "-G" | "--get" => get = true,
             "-I" | "--head" => head = true,
             "-u" | "--user" => {
-                let creds = base64::engine::general_purpose::STANDARD.encode(value(attached)?.as_bytes());
+                let creds =
+                    base64::engine::general_purpose::STANDARD.encode(value(attached)?.as_bytes());
                 headers.push(("Authorization".into(), format!("Basic {creds}")));
             }
             "-A" | "--user-agent" => headers.push(("User-Agent".into(), value(attached)?)),
@@ -129,7 +210,9 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
     }
 
     let mut url = url.ok_or("No se encontró la URL en el comando.")?;
-    let has_header = |headers: &[(String, String)], name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let has_header = |headers: &[(String, String)], name: &str| {
+        headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
 
     if get && !data.is_empty() {
         let sep = if url.contains('?') { '&' } else { '?' };
@@ -146,7 +229,10 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
                 headers.push(("Accept".into(), "application/json".into()));
             }
         } else if !has_header(&headers, "Content-Type") {
-            headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
+            headers.push((
+                "Content-Type".into(),
+                "application/x-www-form-urlencoded".into(),
+            ));
         }
         data.join("&")
     } else if !form.is_empty() {
@@ -166,7 +252,13 @@ pub fn parse(input: &str) -> Result<ParsedCurl, String> {
         }
     });
 
-    Ok(ParsedCurl { method, url, headers, body, ignored })
+    Ok(ParsedCurl {
+        method,
+        url,
+        headers,
+        body,
+        ignored,
+    })
 }
 
 /// ¿Es un comando copiado como "cURL (cmd)" de Windows, que usa ^ para escapar?
@@ -376,7 +468,13 @@ mod tests {
         let p = parse(cmd).unwrap();
         assert_eq!(p.method, "POST");
         assert_eq!(p.url, "https://api.x.com/users?x=1");
-        assert_eq!(p.headers, vec![h("Content-Type", "application/json"), h("Authorization", "Bearer abc")]);
+        assert_eq!(
+            p.headers,
+            vec![
+                h("Content-Type", "application/json"),
+                h("Authorization", "Bearer abc")
+            ]
+        );
         assert_eq!(p.body, r#"{"name":"Ana"}"#);
     }
 
@@ -385,7 +483,10 @@ mod tests {
         let p = parse("curl https://x.com/login -d user=ana -d pass=1").unwrap();
         assert_eq!(p.method, "POST");
         assert_eq!(p.body, "user=ana&pass=1");
-        assert_eq!(p.headers, vec![h("Content-Type", "application/x-www-form-urlencoded")]);
+        assert_eq!(
+            p.headers,
+            vec![h("Content-Type", "application/x-www-form-urlencoded")]
+        );
     }
 
     #[test]
@@ -421,11 +522,16 @@ mod tests {
 
     #[test]
     fn get_flag_moves_data_to_query_and_user_auth() {
-        let p = parse("curl -G https://x.com/s -d q=rust --data-urlencode 'name=a b' -u ana:secreto").unwrap();
+        let p =
+            parse("curl -G https://x.com/s -d q=rust --data-urlencode 'name=a b' -u ana:secreto")
+                .unwrap();
         assert_eq!(p.method, "GET");
         assert_eq!(p.url, "https://x.com/s?q=rust&name=a%20b");
         assert_eq!(p.body, "");
-        assert_eq!(p.headers, vec![h("Authorization", "Basic YW5hOnNlY3JldG8=")]);
+        assert_eq!(
+            p.headers,
+            vec![h("Authorization", "Basic YW5hOnNlY3JldG8=")]
+        );
     }
 
     #[test]

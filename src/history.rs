@@ -37,9 +37,13 @@ pub struct History {
 
 impl History {
     pub fn load(path: &Path) -> History {
-        let Ok(text) = fs::read_to_string(path) else { return History::default() };
+        let Ok(text) = fs::read_to_string(path) else {
+            return History::default();
+        };
         let mut h: History = serde_json::from_str(&text).unwrap_or_default();
-        h.next_id = h.next_id.max(h.entries.iter().map(|e| e.id).max().unwrap_or(0));
+        h.next_id = h
+            .next_id
+            .max(h.entries.iter().map(|e| e.id).max().unwrap_or(0));
         h
     }
 
@@ -67,7 +71,12 @@ impl History {
         fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
-    pub fn push(&mut self, source: Option<(u64, u64)>, request: Request, result: SendResult) -> u64 {
+    pub fn push(
+        &mut self,
+        source: Option<(u64, u64)>,
+        request: Request,
+        result: SendResult,
+    ) -> u64 {
         self.next_id += 1;
         let (response, error) = match result {
             Ok(r) => (Some(r), None),
@@ -92,7 +101,10 @@ impl History {
 
     /// Última respuesta registrada para un request de una colección.
     pub fn latest_for(&self, source: (u64, u64)) -> Option<u64> {
-        self.entries.iter().find(|e| e.source == Some(source)).map(|e| e.id)
+        self.entries
+            .iter()
+            .find(|e| e.source == Some(source))
+            .map(|e| e.id)
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -103,7 +115,9 @@ impl History {
 /// "Hoy", "Ayer" o la fecha, para agrupar el historial por día.
 pub fn day_label(timestamp: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
-    let Some(t) = Local.timestamp_opt(timestamp, 0).single() else { return String::new() };
+    let Some(t) = Local.timestamp_opt(timestamp, 0).single() else {
+        return String::new();
+    };
     let today = Local::now().date_naive();
     let d = t.date_naive();
     if d == today {
@@ -155,7 +169,7 @@ mod tests {
 
     #[test]
     fn save_truncates_big_bodies_and_reloads() {
-        let dir = std::env::temp_dir().join(format!("banconautas-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("olloview-test-{}", std::process::id()));
         let path = dir.join("historial.json");
         let mut h = History::default();
         let big = "ñ".repeat(MAX_STORED_BODY); // 2 bytes por carácter
@@ -163,7 +177,10 @@ mod tests {
         h.push(None, Request::new(2, "err"), Err("fallo".into()));
         h.save(&path).unwrap();
         // En memoria sigue completo
-        assert_eq!(h.get(id).unwrap().response.as_ref().unwrap().body.len(), big.len());
+        assert_eq!(
+            h.get(id).unwrap().response.as_ref().unwrap().body.len(),
+            big.len()
+        );
 
         let loaded = History::load(&path);
         let r = loaded.get(id).unwrap().response.as_ref().unwrap();

@@ -47,7 +47,11 @@ fn ps(s: &str) -> String {
 }
 
 fn curl(p: &Prepared) -> String {
-    let mut lines = vec![format!("curl --location --request {} {}", p.method, sh(&p.url))];
+    let mut lines = vec![format!(
+        "curl --location --request {} {}",
+        p.method,
+        sh(&p.url)
+    )];
     for (k, v) in &p.headers {
         lines.push(format!("--header {}", sh(&format!("{k}: {v}"))));
     }
@@ -61,7 +65,11 @@ fn curl(p: &Prepared) -> String {
         }
         PreparedBody::Multipart(parts) => {
             for part in parts {
-                let value = if part.is_file { format!("{}=@\"{}\"", part.name, part.value) } else { format!("{}={}", part.name, part.value) };
+                let value = if part.is_file {
+                    format!("{}=@\"{}\"", part.name, part.value)
+                } else {
+                    format!("{}={}", part.name, part.value)
+                };
                 lines.push(format!("--form {}", sh(&value)));
             }
         }
@@ -75,7 +83,10 @@ fn python(p: &Prepared) -> String {
     let headers: Vec<_> = p
         .headers
         .iter()
-        .filter(|(k, _)| !(matches!(p.body, PreparedBody::Multipart(_)) && k.eq_ignore_ascii_case("content-type")))
+        .filter(|(k, _)| {
+            !(matches!(p.body, PreparedBody::Multipart(_))
+                && k.eq_ignore_ascii_case("content-type"))
+        })
         .map(|(k, v)| format!("    {}: {}", dq(k), dq(v)))
         .collect();
     out += &format!("headers = {{\n{}\n}}\n", headers.join(",\n"));
@@ -87,20 +98,38 @@ fn python(p: &Prepared) -> String {
             args.push("data=payload.encode(\"utf-8\")".into());
         }
         PreparedBody::UrlEncoded(pairs) => {
-            let items: Vec<_> = pairs.iter().map(|(k, v)| format!("    ({}, {})", dq(k), dq(v))).collect();
+            let items: Vec<_> = pairs
+                .iter()
+                .map(|(k, v)| format!("    ({}, {})", dq(k), dq(v)))
+                .collect();
             out += &format!("payload = [\n{}\n]\n", items.join(",\n"));
             args.push("data=payload".into());
         }
         PreparedBody::Multipart(parts) => {
-            let data: Vec<_> = parts.iter().filter(|x| !x.is_file).map(|x| format!("    ({}, {})", dq(&x.name), dq(&x.value))).collect();
-            let files: Vec<_> =
-                parts.iter().filter(|x| x.is_file).map(|x| format!("    ({}, open({}, \"rb\"))", dq(&x.name), dq(&x.value))).collect();
-            out += &format!("data = [\n{}\n]\nfiles = [\n{}\n]\n", data.join(",\n"), files.join(",\n"));
+            let data: Vec<_> = parts
+                .iter()
+                .filter(|x| !x.is_file)
+                .map(|x| format!("    ({}, {})", dq(&x.name), dq(&x.value)))
+                .collect();
+            let files: Vec<_> = parts
+                .iter()
+                .filter(|x| x.is_file)
+                .map(|x| format!("    ({}, open({}, \"rb\"))", dq(&x.name), dq(&x.value)))
+                .collect();
+            out += &format!(
+                "data = [\n{}\n]\nfiles = [\n{}\n]\n",
+                data.join(",\n"),
+                files.join(",\n")
+            );
             args.push("data=data".into());
             args.push("files=files".into());
         }
     }
-    out += &format!("\nresponse = requests.request({}, {})\n\nprint(response.status_code)\nprint(response.text)\n", dq(&p.method), args.join(", "));
+    out += &format!(
+        "\nresponse = requests.request({}, {})\n\nprint(response.status_code)\nprint(response.text)\n",
+        dq(&p.method),
+        args.join(", ")
+    );
     out
 }
 
@@ -128,7 +157,12 @@ fn javascript(p: &Prepared) -> String {
             out += "const body = new FormData();\n";
             for part in parts {
                 if part.is_file {
-                    out += &format!("body.append({}, fileInput.files[0], {}); // archivo: {}\n", dq(&part.name), dq(&file_name(&part.value)), part.value);
+                    out += &format!(
+                        "body.append({}, fileInput.files[0], {}); // archivo: {}\n",
+                        dq(&part.name),
+                        dq(&file_name(&part.value)),
+                        part.value
+                    );
                 } else {
                     out += &format!("body.append({}, {});\n", dq(&part.name), dq(&part.value));
                 }
@@ -137,7 +171,12 @@ fn javascript(p: &Prepared) -> String {
             Some("body".into())
         }
     };
-    out += &format!("const response = await fetch({}, {{\n  method: {},\n  headers: {{\n{}\n  }}", dq(&p.url), dq(&p.method), headers.join(",\n"));
+    out += &format!(
+        "const response = await fetch({}, {{\n  method: {},\n  headers: {{\n{}\n  }}",
+        dq(&p.url),
+        dq(&p.method),
+        headers.join(",\n")
+    );
     if let Some(b) = body {
         out += &format!(",\n  body: {b}");
     }
@@ -146,7 +185,10 @@ fn javascript(p: &Prepared) -> String {
 }
 
 fn file_name(path: &str) -> String {
-    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn powershell(p: &Prepared) -> String {
@@ -159,8 +201,16 @@ fn powershell(p: &Prepared) -> String {
         .map(|(k, v)| format!("    {} = {}", ps(k), ps(v)))
         .collect();
     out += &format!("$headers = @{{\n{}\n}}\n", headers.join("\n"));
-    let content_type = p.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone());
-    let mut args = vec![format!("-Uri {}", ps(&p.url)), format!("-Method {}", p.method), "-Headers $headers".to_string()];
+    let content_type = p
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.clone());
+    let mut args = vec![
+        format!("-Uri {}", ps(&p.url)),
+        format!("-Method {}", p.method),
+        "-Headers $headers".to_string(),
+    ];
     match &p.body {
         PreparedBody::None => {}
         PreparedBody::Text(t) => {
@@ -168,14 +218,23 @@ fn powershell(p: &Prepared) -> String {
             args.push("-Body $body".into());
         }
         PreparedBody::UrlEncoded(pairs) => {
-            let items: Vec<_> = pairs.iter().map(|(k, v)| format!("    {} = {}", ps(k), ps(v))).collect();
+            let items: Vec<_> = pairs
+                .iter()
+                .map(|(k, v)| format!("    {} = {}", ps(k), ps(v)))
+                .collect();
             out += &format!("$body = @{{\n{}\n}}\n", items.join("\n"));
             args.push("-Body $body".into());
         }
         PreparedBody::Multipart(parts) => {
             let items: Vec<_> = parts
                 .iter()
-                .map(|x| if x.is_file { format!("    {} = Get-Item {}", ps(&x.name), ps(&x.value)) } else { format!("    {} = {}", ps(&x.name), ps(&x.value)) })
+                .map(|x| {
+                    if x.is_file {
+                        format!("    {} = Get-Item {}", ps(&x.name), ps(&x.value))
+                    } else {
+                        format!("    {} = {}", ps(&x.name), ps(&x.value))
+                    }
+                })
                 .collect();
             out += "# -Form requiere PowerShell 7 o superior\n";
             out += &format!("$form = @{{\n{}\n}}\n", items.join("\n"));
@@ -185,7 +244,10 @@ fn powershell(p: &Prepared) -> String {
     if let Some(ct) = content_type.filter(|_| !multipart) {
         args.push(format!("-ContentType {}", ps(&ct)));
     }
-    out += &format!("\n$response = Invoke-WebRequest {}\n$response.StatusCode\n$response.Content\n", args.join(" "));
+    out += &format!(
+        "\n$response = Invoke-WebRequest {}\n$response.StatusCode\n$response.Content\n",
+        args.join(" ")
+    );
     out
 }
 
@@ -198,7 +260,10 @@ mod tests {
         Prepared {
             method: "POST".into(),
             url: "https://api.x.com/users?q=1".into(),
-            headers: vec![("Content-Type".into(), "application/json".into()), ("Authorization".into(), "Bearer t".into())],
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer t".into()),
+            ],
             body,
             missing: vec![],
         }
@@ -212,14 +277,26 @@ mod tests {
         assert_eq!(parsed.method, "POST");
         assert_eq!(parsed.url, p.url);
         assert_eq!(parsed.body, "{\"nombre\":\"O'Neil\"}");
-        assert!(parsed.headers.contains(&("Authorization".into(), "Bearer t".into())));
+        assert!(
+            parsed
+                .headers
+                .contains(&("Authorization".into(), "Bearer t".into()))
+        );
     }
 
     #[test]
     fn other_languages_mention_everything() {
         let p = sample(PreparedBody::Multipart(vec![
-            Part { name: "f".into(), value: "C:\\a.png".into(), is_file: true },
-            Part { name: "t".into(), value: "x".into(), is_file: false },
+            Part {
+                name: "f".into(),
+                value: "C:\\a.png".into(),
+                is_file: true,
+            },
+            Part {
+                name: "t".into(),
+                value: "x".into(),
+                is_file: false,
+            },
         ]));
         for lang in [Lang::Python, Lang::JavaScript, Lang::PowerShell] {
             let code = generate(lang, &p);

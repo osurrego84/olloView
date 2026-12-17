@@ -4,7 +4,7 @@
 use crate::checks::{self, TestResult};
 use crate::http;
 use crate::model::*;
-use crate::prepare::{self, Vars};
+use crate::script;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -20,6 +20,7 @@ pub struct RunResult {
     pub error: Option<String>,
     pub elapsed_ms: u64,
     pub tests: Vec<TestResult>,
+    pub console: Vec<script::ConsoleLine>,
 }
 
 impl RunResult {
@@ -30,11 +31,17 @@ impl RunResult {
 
 pub enum RunMsg {
     /// Empieza el request n.º `index` (0..total) de la iteración.
-    Running { iteration: u32, index: usize, name: String },
+    Running {
+        iteration: u32,
+        index: usize,
+        name: String,
+    },
     Done(RunResult),
-    /// Variable guardada durante la ejecución (para aplicarla también a los datos de la app).
-    VarSet { scope: VarScope, name: String, value: String },
-    Finished { cancelled: bool },
+    /// Variable cambiada durante la ejecución (para aplicarla también a los datos de la app).
+    Var(script::VarChange),
+    Finished {
+        cancelled: bool,
+    },
 }
 
 pub struct RunHandle {
@@ -64,50 +71,85 @@ pub fn start(
     std::thread::spawn(move || {
         let requests: Vec<Request> = store
             .collection(col)
-            .map(|c| c.requests_in(folder.as_deref()).into_iter().cloned().collect())
+            .map(|c| {
+                c.requests_in(folder.as_deref())
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let send = |msg| {
             let _ = tx.send(msg);
             repaint();
         };
         let mut cancelled = false;
-        'outer: for iteration in 1..=iterations.max(1) {
-            for (index, req) in requests.iter().enumerate() {
+        let total = iterations.max(1);
+        'outer: for iteration in 1..=total {
+            let mut index = 0;
+            let mut steps = 0;
+            while index < requests.len() {
+                let req = &requests[index];
                 if stop.load(Ordering::Relaxed) {
                     cancelled = true;
                     break 'outer;
                 }
-                send(RunMsg::Running { iteration, index, name: req.name.clone() });
-                let collection = store.collection(col);
-                let auth = prepare::effective_auth(req, collection).clone();
-                let vars = Vars::for_store(&store, Some(col));
-                let prepared = prepare::prepare(req, &auth, &vars);
-                let url = prepared.url.clone();
+                send(RunMsg::Running {
+                    iteration,
+                    index,
+                    name: req.name.clone(),
+                });
+                let ex = script::exchange(&store, Some(col), req, (iteration, total), http::send);
+                let vars = script::VarMaps::from_store(&store, Some(col)).vars();
                 let mut result = RunResult {
                     iteration,
                     name: req.name.clone(),
-                    method: req.method.clone(),
-                    url,
+                    method: ex.request.method.clone(),
+                    url: ex.request.url.clone(),
                     status: None,
                     error: None,
                     elapsed_ms: 0,
-                    tests: vec![],
+                    tests: ex.tests.clone(),
+                    console: ex.console.clone(),
                 };
-                match http::send(&prepared) {
+                for change in &ex.changes {
+                    script::apply_change(&mut store, Some(col), change);
+                    send(RunMsg::Var(change.clone()));
+                }
+                match &ex.result {
                     Ok(resp) => {
                         result.status = Some(resp.status);
                         result.elapsed_ms = resp.elapsed_ms;
-                        result.tests = checks::run_tests(&req.tests, &resp, &vars);
-                        for (scope, name, value) in checks::run_extractions(&req.extract, &resp) {
+                        let mut rules = checks::run_tests(&req.tests, resp, &vars);
+                        rules.append(&mut result.tests);
+                        result.tests = rules;
+                        for (scope, name, value) in checks::run_extractions(&req.extract, resp) {
                             checks::set_var(&mut store, Some(col), scope, &name, &value);
-                            send(RunMsg::VarSet { scope, name, value });
+                            send(RunMsg::Var(script::VarChange {
+                                scope,
+                                name,
+                                value: Some(value),
+                            }));
                         }
                     }
-                    Err(e) => result.error = Some(e),
+                    Err(e) => result.error = Some(e.clone()),
                 }
                 send(RunMsg::Done(result));
                 if delay_ms > 0 {
                     std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                // pm.execution.setNextRequest: salta a otro request o termina la iteración.
+                index = match &ex.next_request {
+                    None => index + 1,
+                    Some(None) => requests.len(),
+                    Some(Some(name)) => requests
+                        .iter()
+                        .position(|r| &r.name == name)
+                        .unwrap_or(requests.len()),
+                };
+                steps += 1;
+                // Evita bucles infinitos con setNextRequest.
+                if steps > requests.len() * 50 + 100 {
+                    break;
                 }
             }
         }

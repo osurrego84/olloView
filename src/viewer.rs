@@ -15,7 +15,14 @@ pub fn json_tree(ui: &mut egui::Ui, value: &Value, force_open: Option<bool>) {
     }
 }
 
-fn node(ui: &mut egui::Ui, key: &str, value: &Value, path: &str, depth: usize, force_open: Option<bool>) {
+fn node(
+    ui: &mut egui::Ui,
+    key: &str,
+    value: &Value,
+    path: &str,
+    depth: usize,
+    force_open: Option<bool>,
+) {
     let pal = palette(ui.visuals().dark_mode);
     let summary = match value {
         Value::Object(m) => format!("{key}  {{{}}}", m.len()),
@@ -39,14 +46,24 @@ fn children(ui: &mut egui::Ui, value: &Value, path: &str, depth: usize, force_op
         }
         Value::Array(a) => {
             for (i, v) in a.iter().take(MAX_CHILDREN).enumerate() {
-                node(ui, &format!("[{i}]"), v, &format!("{path}[{i}]"), depth, force_open);
+                node(
+                    ui,
+                    &format!("[{i}]"),
+                    v,
+                    &format!("{path}[{i}]"),
+                    depth,
+                    force_open,
+                );
             }
             a.len()
         }
         _ => 0,
     };
     if total > MAX_CHILDREN {
-        ui.weak(format!("… y {} elementos más (usa Pretty o Raw para verlos)", total - MAX_CHILDREN));
+        ui.weak(format!(
+            "… y {} elementos más (usa Pretty o Raw para verlos)",
+            total - MAX_CHILDREN
+        ));
     }
 }
 
@@ -84,16 +101,27 @@ pub fn html(ui: &mut egui::Ui, preview: &HtmlPreview) {
                     3 => 17.0,
                     _ => 15.0,
                 };
-                ui.add(egui::Label::new(RichText::new(text).strong().size(size)).wrap_mode(TextWrapMode::Wrap));
+                ui.add(
+                    egui::Label::new(RichText::new(text).strong().size(size))
+                        .wrap_mode(TextWrapMode::Wrap),
+                );
             }
             Block::Para(text) => {
-                ui.add(egui::Label::new(text.as_str()).selectable(true).wrap_mode(TextWrapMode::Wrap));
+                ui.add(
+                    egui::Label::new(text.as_str())
+                        .selectable(true)
+                        .wrap_mode(TextWrapMode::Wrap),
+                );
                 ui.add_space(4.0);
             }
             Block::Item(text) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("  •");
-                    ui.add(egui::Label::new(text.as_str()).selectable(true).wrap_mode(TextWrapMode::Wrap));
+                    ui.add(
+                        egui::Label::new(text.as_str())
+                            .selectable(true)
+                            .wrap_mode(TextWrapMode::Wrap),
+                    );
                 });
             }
             Block::Pre(text) => {

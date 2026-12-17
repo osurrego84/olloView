@@ -1,6 +1,12 @@
-# Banconautas
+<p align="center"><img src="assets/logo.png" alt="Logo de olloView" width="128"></p>
 
-Cliente de APIs de escritorio hecho en Rust (egui/eframe).
+<h1 align="center">olloView</h1>
+
+<p align="center">Cliente de APIs de escritorio hecho en Rust (egui/eframe). Antes se llamaba Banconautas.</p>
+
+**Descarga:** la versión portable para Windows 10/11 (64 bits) está en [Releases](../../releases/latest): descomprime el zip y abre `olloView.exe`.
+
+Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias e íconos de línea ([Phosphor](https://phosphoricons.com), MIT).
 
 ## Funciones
 - Colecciones: crear, renombrar, eliminar (clic derecho sobre la colección).
@@ -13,28 +19,41 @@ Cliente de APIs de escritorio hecho en Rust (egui/eframe).
 - **Entornos y variables**: `{{variable}}` en URL, params, headers, body y auth. Variables globales, de colección y de entorno (gana la más concreta) y dinámicas: `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`. El entorno activo se elige arriba a la derecha (**⚙ Entornos** para editarlos).
 - **Autenticación**: Bearer Token, Basic Auth y API Key (en header o query), por request o heredada de la colección.
 - **Tipos de body**: none, raw (Text, JSON, XML, HTML, JavaScript; pone el Content-Type), x-www-form-urlencoded y form-data con archivos.
-- **Postman**: importa colecciones v2.0/v2.1 (con sus carpetas y los tests más comunes: `pm.response.to.have.status`, `pm.environment.set(..., pm.response.json()...)`) y entornos; exporta colecciones (clic derecho → Exportar, con los tests como script de Postman) y entornos.
-- **Generar código** (botón **</> Código**): cURL, Python (requests), JavaScript (fetch) y PowerShell.
+- **Scripts pre-request y post-response** en JavaScript (motor QuickJS integrado), con el objeto `pm` de Postman: `pm.environment`, `pm.collectionVariables`, `pm.globals`, `pm.variables`, `pm.request` (modificable antes del envío), `pm.response`, `pm.test`, `pm.expect` (estilo Chai), `pm.sendRequest`, `pm.cookies`, `pm.execution.setNextRequest`/`skipRequest`, `console.log` y la API antigua (`tests[]`, `postman.setEnvironmentVariable`…).
+  - Corren en orden colección → carpetas → request (⋯ → Scripts en la colección o la carpeta; pestaña **Scripts** en el request).
+  - **Snippets**: panel con fragmentos listos (tests de status, tiempos, JSON, guardar variables, firmar con HMAC, pedir un token…) que se insertan donde está el cursor.
+  - **Paquetes** (botón 📦 arriba): código reutilizable que se carga con `pm.require('@olloview/nombre')`. Incluidos: `crypto-js` (MD5, SHA-1/256/384/512, HMAC, Base64…), `uuid` y `chai`.
+  - La salida de `console` sale en la pestaña **Consola** de la respuesta, y los `pm.test` en la pestaña Tests.
+  - Los scripts no pueden leer archivos ni ejecutar programas, y se cortan a los 30 s.
+- **Bóveda de secretos** (Herramientas → Bóveda de secretos): para client-id, client-secret, tokens y claves.
+  - Se guardan cifrados con **AES-256-GCM**: con clave de 256 bits mantienen 128 bits de seguridad incluso frente a un computador cuántico (algoritmo de Grover), el nivel que piden NIST y CNSA 2.0. La clave se genera al azar y queda en `datos/boveda.clave` protegida con DPAPI de Windows (solo la abre tu usuario de Windows).
+  - Nunca se muestran. Cada request elige sus credenciales: en Headers, **Añadir de la bóveda** agrega una fila con el header sugerido y la etiqueta «Credencial cargada · nombre» en lugar del valor (se puede apagar con el check o quitar). También se pueden usar con `{{vault:nombre}}` en la URL, headers, body o auth. Solo se descifran en el momento de enviar.
+  - Si una respuesta, un error o la consola los devuelven, se tapan con `••••••`. El código generado muestra `{{vault:nombre}}`.
+  - Si un header con pinta de privado (`client-secret`, `api-key`, `Authorization`…) tiene el valor a la vista, la pestaña Headers ofrece **Mover a la bóveda**.
+  - Al copiar la carpeta a otro equipo o usuario, los secretos no se pueden descifrar (hay que volver a escribirlos).
+- **Pruebas de rendimiento** (⚡ Rendimiento): TPS objetivo, duración, rampa, concurrencia y criterios de aceptación (p95, errores, TPS logrado), con informe en PDF.
+- **Postman**: importa colecciones v2.0/v2.1 (con sus carpetas, sus scripts de colección, carpeta y request) y entornos; exporta colecciones (clic derecho → Exportar, con las reglas de tests y los scripts) y entornos.
+- **Generar código** (botón **Código**): cURL, Python (requests), JavaScript (fetch) y PowerShell.
 - **Importar cURL** (formatos bash, cmd y PowerShell): `-X`, `-H`, `-d/--data*`, `--json`, `-u`, `-G`, `-I`, `-A`, `-b`, `-F`…
 - **Enviar** (botón o `Ctrl+Enter`): la respuesta muestra el estado, el tiempo, el tamaño, el body y los headers.
 - **Vistas del body**: **Pretty** (formateado y con colores), **Raw** (tal cual llega) y **Preview** (árbol JSON plegable o vista de texto del HTML, con un botón para abrirlo en el navegador). Los JSON/XML grandes (hasta 20 MB) también se colorean sin perder fluidez.
 - **Respuestas binarias**: las imágenes (PNG, JPEG, GIF, WebP, BMP, ICO) se muestran como imagen; PDF, zip y demás se pueden guardar como archivo.
 - **Formato**: Auto (según el Content-Type o el contenido), JSON, XML, HTML o Text.
-- **Respuesta**: pestañas Body, Headers y Cookies; copiar o guardar la respuesta en un archivo.
+- **Respuesta**: pestañas Body, Headers, Cookies, Tests y Consola; copiar o guardar la respuesta en un archivo.
 - **Tema** claro u oscuro (botón arriba a la derecha).
 - **Historial**: pestaña 🕘 en la barra lateral con los últimos 100 envíos, agrupados por día. Al abrir uno ves su request y su respuesta; desde ahí puedes reenviarlo o guardarlo en una colección (clic derecho). Se guarda en `datos/historial.json`, con los bodies recortados a 256 KB.
 - `Ctrl+S` guarda el request.
 
 ## Versión portable
-`dist/Banconautas/Banconautas.exe` es un único ejecutable que no necesita instalación ni DLLs extra.
+`dist/olloView/olloView.exe` es un único ejecutable que no necesita instalación ni DLLs extra.
 Guarda los datos en `datos/colecciones.json`, junto al .exe, así que puedes copiar la carpeta a un USB.
-Si esa carpeta no se puede escribir, usa `%APPDATA%\Banconautas`.
+Si esa carpeta no se puede escribir, usa `%APPDATA%\olloView` (o `%APPDATA%\Banconautas` si ya tenías datos ahí).
 
 ## Desarrollo
 ```powershell
 cargo run                 # modo debug
 cargo test                # tests (los de red: cargo test -- --include-ignored)
-cargo build --release     # genera target/release/Banconautas.exe
+cargo build --release     # genera target/release/olloView.exe
 ```
 
 La carpeta `web/` contiene el prototipo HTML/JS anterior.

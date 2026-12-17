@@ -21,7 +21,11 @@ pub struct KeyValue {
 
 impl KeyValue {
     pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
-        Self { key: key.into(), value: value.into(), enabled: true }
+        Self {
+            key: key.into(),
+            value: value.into(),
+            enabled: true,
+        }
     }
     pub fn empty() -> Self {
         Self::new("", "")
@@ -39,9 +43,18 @@ pub enum Auth {
     #[default]
     Inherit,
     None,
-    Bearer { token: String },
-    Basic { username: String, password: String },
-    ApiKey { key: String, value: String, in_query: bool },
+    Bearer {
+        token: String,
+    },
+    Basic {
+        username: String,
+        password: String,
+    },
+    ApiKey {
+        key: String,
+        value: String,
+        in_query: bool,
+    },
 }
 
 impl Auth {
@@ -68,7 +81,12 @@ pub enum BodyMode {
 }
 
 impl BodyMode {
-    pub const ALL: [BodyMode; 4] = [BodyMode::None, BodyMode::Raw, BodyMode::UrlEncoded, BodyMode::FormData];
+    pub const ALL: [BodyMode; 4] = [
+        BodyMode::None,
+        BodyMode::Raw,
+        BodyMode::UrlEncoded,
+        BodyMode::FormData,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             BodyMode::None => "none",
@@ -92,7 +110,13 @@ pub enum RawType {
 }
 
 impl RawType {
-    pub const ALL: [RawType; 5] = [RawType::Text, RawType::Json, RawType::Xml, RawType::Html, RawType::JavaScript];
+    pub const ALL: [RawType; 5] = [
+        RawType::Text,
+        RawType::Json,
+        RawType::Xml,
+        RawType::Html,
+        RawType::JavaScript,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             RawType::Text => "Text",
@@ -157,7 +181,13 @@ pub enum TestTarget {
 }
 
 impl TestTarget {
-    pub const ALL: [TestTarget; 5] = [TestTarget::Status, TestTarget::Time, TestTarget::Header, TestTarget::Body, TestTarget::Json];
+    pub const ALL: [TestTarget; 5] = [
+        TestTarget::Status,
+        TestTarget::Time,
+        TestTarget::Header,
+        TestTarget::Body,
+        TestTarget::Json,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             TestTarget::Status => "Status code",
@@ -231,7 +261,13 @@ pub struct TestRule {
 
 impl Default for TestRule {
     fn default() -> Self {
-        Self { enabled: true, target: TestTarget::Status, path: String::new(), op: TestOp::Equals, expected: "200".into() }
+        Self {
+            enabled: true,
+            target: TestTarget::Status,
+            path: String::new(),
+            op: TestOp::Equals,
+            expected: "200".into(),
+        }
     }
 }
 
@@ -246,7 +282,11 @@ pub enum VarScope {
 }
 
 impl VarScope {
-    pub const ALL: [VarScope; 3] = [VarScope::Environment, VarScope::Collection, VarScope::Global];
+    pub const ALL: [VarScope; 3] = [
+        VarScope::Environment,
+        VarScope::Collection,
+        VarScope::Global,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             VarScope::Environment => "Entorno activo",
@@ -271,7 +311,13 @@ pub struct Extraction {
 
 impl Default for Extraction {
     fn default() -> Self {
-        Self { enabled: true, variable: String::new(), source: TestTarget::Json, path: String::new(), scope: VarScope::Environment }
+        Self {
+            enabled: true,
+            variable: String::new(),
+            source: TestTarget::Json,
+            path: String::new(),
+            scope: VarScope::Environment,
+        }
     }
 }
 
@@ -304,6 +350,12 @@ pub struct Request {
     pub tests: Vec<TestRule>,
     #[serde(default)]
     pub extract: Vec<Extraction>,
+    /// Script JavaScript que corre antes de enviar (como el Pre-request de Postman).
+    #[serde(default)]
+    pub pre_request: String,
+    /// Script JavaScript que corre al recibir la respuesta (Post-response / Tests de Postman).
+    #[serde(default)]
+    pub post_response: String,
 }
 
 impl Request {
@@ -324,6 +376,8 @@ impl Request {
             folder: String::new(),
             tests: vec![],
             extract: vec![],
+            pre_request: String::new(),
+            post_response: String::new(),
         }
     }
 
@@ -334,8 +388,16 @@ impl Request {
         r.params = params_from_url(&p.url);
         r.headers = p.headers.iter().map(|(k, v)| KeyValue::new(k, v)).collect();
         r.body = p.body.clone();
-        r.body_mode = if p.body.is_empty() { BodyMode::None } else { BodyMode::Raw };
-        if let Some((_, ct)) = p.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        r.body_mode = if p.body.is_empty() {
+            BodyMode::None
+        } else {
+            BodyMode::Raw
+        };
+        if let Some((_, ct)) = p
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        {
             r.raw_type = RawType::from_content_type(ct);
         }
         r
@@ -375,6 +437,50 @@ pub struct Collection {
     /// Carpetas creadas a mano (pueden estar vacías). Rutas con "/".
     #[serde(default)]
     pub folders: Vec<String>,
+    #[serde(default)]
+    pub pre_request: String,
+    #[serde(default)]
+    pub post_response: String,
+    /// Scripts de carpetas (por ruta).
+    #[serde(default)]
+    pub folder_scripts: Vec<FolderScripts>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct FolderScripts {
+    pub path: String,
+    #[serde(default)]
+    pub pre_request: String,
+    #[serde(default)]
+    pub post_response: String,
+}
+
+/// Secreto de la bóveda (client-id, client-secret, tokens…). `value` va siempre cifrado
+/// (AES-256-GCM, ver vault.rs); nunca se guarda ni se muestra en claro.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Secret {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub value: String,
+    /// Si no está vacío, se envía solo como header con este nombre.
+    #[serde(default)]
+    pub header: String,
+    /// Colección a la que se añade el header automático (None = todas).
+    #[serde(default)]
+    pub collection: Option<u64>,
+}
+
+/// Paquete de scripts reutilizable: se usa con `pm.require('@olloview/nombre')`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ScriptPackage {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub code: String,
 }
 
 fn no_auth() -> Auth {
@@ -383,13 +489,27 @@ fn no_auth() -> Auth {
 
 impl Collection {
     pub fn new(id: u64, name: impl Into<String>) -> Self {
-        Self { id, name: name.into(), requests: vec![], variables: vec![], auth: Auth::None, folders: vec![] }
+        Self {
+            id,
+            name: name.into(),
+            requests: vec![],
+            variables: vec![],
+            auth: Auth::None,
+            folders: vec![],
+            pre_request: String::new(),
+            post_response: String::new(),
+            folder_scripts: vec![],
+        }
     }
 
     /// Todas las carpetas (las creadas, las usadas por requests y sus padres), ordenadas.
     pub fn all_folders(&self) -> Vec<String> {
         let mut set = std::collections::BTreeSet::new();
-        for f in self.folders.iter().chain(self.requests.iter().map(|r| &r.folder)) {
+        for f in self
+            .folders
+            .iter()
+            .chain(self.requests.iter().map(|r| &r.folder))
+        {
             let mut path = String::new();
             for part in f.split('/').map(str::trim).filter(|p| !p.is_empty()) {
                 if !path.is_empty() {
@@ -422,13 +542,21 @@ impl Collection {
         for sub in Self::subfolders(folder, all) {
             self.collect_requests(sub, all, out);
         }
-        out.extend(self.requests.iter().filter(|r| normalize_folder(&r.folder) == folder));
+        out.extend(
+            self.requests
+                .iter()
+                .filter(|r| normalize_folder(&r.folder) == folder),
+        );
     }
 }
 
 /// "a / b/" → "a/b"
 pub fn normalize_folder(path: &str) -> String {
-    path.split('/').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
+    path.split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// true si `path` es `folder` o una subcarpeta suya.
@@ -469,6 +597,12 @@ pub struct Store {
     pub globals: Vec<KeyValue>,
     #[serde(default)]
     pub active_env: Option<u64>,
+    /// Biblioteca de paquetes de scripts.
+    #[serde(default)]
+    pub packages: Vec<ScriptPackage>,
+    /// Bóveda de secretos (valores cifrados).
+    #[serde(default)]
+    pub secrets: Vec<Secret>,
 }
 
 impl Store {
@@ -486,7 +620,10 @@ impl Store {
     }
 
     pub fn request_mut(&mut self, col: u64, req: u64) -> Option<&mut Request> {
-        self.collection_mut(col)?.requests.iter_mut().find(|r| r.id == req)
+        self.collection_mut(col)?
+            .requests
+            .iter_mut()
+            .find(|r| r.id == req)
     }
 
     pub fn request(&self, col: u64, req: u64) -> Option<&Request> {
@@ -494,7 +631,8 @@ impl Store {
     }
 
     pub fn active_environment(&self) -> Option<&Environment> {
-        self.active_env.and_then(|id| self.environments.iter().find(|e| e.id == id))
+        self.active_env
+            .and_then(|id| self.environments.iter().find(|e| e.id == id))
     }
 
     pub fn load(path: &Path) -> Result<Store, String> {
@@ -536,7 +674,17 @@ pub fn default_data_path() -> PathBuf {
         .and_then(|exe| exe.parent().map(|dir| dir.join("datos")))
         .filter(|dir| is_writable(dir));
     portable
-        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Banconautas"))
+        .unwrap_or_else(|| {
+            let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+            // Antes la app se llamaba Banconautas: si solo existe esa carpeta, se sigue usando.
+            let old = base.join("Banconautas");
+            let new = base.join("olloView");
+            if !new.exists() && old.join("colecciones.json").exists() {
+                old
+            } else {
+                new
+            }
+        })
         .join("colecciones.json")
 }
 
@@ -595,8 +743,87 @@ pub fn suggest_name(method: &str, url: &str) -> String {
         Some(i) => (&no_query[..i], &no_query[i..]),
         None => (no_query, ""),
     };
-    let target = if path.is_empty() || path == "/" { host } else { path };
+    let target = if path.is_empty() || path == "/" {
+        host
+    } else {
+        path
+    };
     format!("{method} {target}")
+}
+
+/// Variables como objeto JSON `{"clave": "valor"}` (para editarlas como texto).
+pub fn vars_to_json(vars: &[KeyValue]) -> String {
+    let mut map = serde_json::Map::new();
+    for v in vars.iter().filter(|v| !v.key.trim().is_empty()) {
+        map.insert(v.key.clone(), serde_json::Value::String(v.value.clone()));
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".into())
+}
+
+/// Lee variables de un JSON. Acepta:
+/// - un objeto simple `{"base_url": "https://…", "timeout": 30}`,
+/// - un entorno exportado de Postman (`{"name": …, "values": [{"key", "value", "enabled"}]}`),
+/// - una lista `[{"key": …, "value": …}]`.
+///
+/// Devuelve el nombre (si el JSON lo trae) y las variables.
+pub fn vars_from_json(text: &str) -> Result<(Option<String>, Vec<KeyValue>), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok((None, vec![]));
+    }
+    let json: serde_json::Value = serde_json::from_str(text).map_err(|e| match e.classify() {
+        serde_json::error::Category::Eof => {
+            "El JSON está incompleto (falta cerrar una llave, un corchete o unas comillas)"
+                .to_string()
+        }
+        _ => format!(
+            "JSON no válido en la línea {}, columna {}",
+            e.line(),
+            e.column()
+        ),
+    })?;
+    let as_text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    let from_list = |items: &[serde_json::Value]| -> Result<Vec<KeyValue>, String> {
+        items
+            .iter()
+            .map(|item| {
+                let key = item
+                    .get("key")
+                    .ok_or("Cada elemento de la lista necesita \"key\" y \"value\"")?;
+                Ok(KeyValue {
+                    key: as_text(key),
+                    value: item.get("value").map(as_text).unwrap_or_default(),
+                    enabled: item
+                        .get("enabled")
+                        .and_then(|e| e.as_bool())
+                        .unwrap_or(true),
+                })
+            })
+            .collect()
+    };
+    match &json {
+        serde_json::Value::Array(items) => Ok((None, from_list(items)?)),
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(items)) = map.get("values") {
+                let name = map.get("name").and_then(|n| n.as_str()).map(str::to_string);
+                return Ok((name, from_list(items)?));
+            }
+            Ok((
+                None,
+                map.iter()
+                    .map(|(k, v)| KeyValue::new(k.clone(), as_text(v)))
+                    .collect(),
+            ))
+        }
+        _ => Err(
+            "Escribe un objeto JSON, por ejemplo {\"base_url\": \"https://api.ejemplo.com\"}"
+                .into(),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -604,16 +831,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vars_json_formatos() {
+        let (name, v) =
+            vars_from_json(r#"{"base_url": "https://x.com", "timeout": 30, "debug": true}"#)
+                .unwrap();
+        assert_eq!(name, None);
+        assert_eq!(
+            v,
+            vec![
+                KeyValue::new("base_url", "https://x.com"),
+                KeyValue::new("timeout", "30"),
+                KeyValue::new("debug", "true")
+            ]
+        );
+        let (name, v) = vars_from_json(
+            r#"{"name": "Prod", "values": [{"key": "token", "value": "abc", "enabled": false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(name.as_deref(), Some("Prod"));
+        assert_eq!(
+            v,
+            vec![KeyValue {
+                key: "token".into(),
+                value: "abc".into(),
+                enabled: false
+            }]
+        );
+        assert_eq!(
+            vars_from_json(r#"[{"key": "a", "value": "1"}]"#).unwrap().1,
+            vec![KeyValue::new("a", "1")]
+        );
+        assert!(vars_from_json("{ roto").is_err());
+        assert!(vars_from_json("42").is_err());
+        // Ida y vuelta
+        let back = vars_from_json(&vars_to_json(&v)).unwrap().1;
+        assert_eq!(back[0].key, "token");
+    }
+
+    #[test]
     fn params_roundtrip() {
         let p = params_from_url("https://x.com/a?page=2&limit=10&flag");
-        assert_eq!(p, vec![KeyValue::new("page", "2"), KeyValue::new("limit", "10"), KeyValue::new("flag", "")]);
-        assert_eq!(url_with_params("https://x.com/a?old=1", &p), "https://x.com/a?page=2&limit=10&flag");
-        assert_eq!(url_with_params("https://x.com/a?old=1", &[]), "https://x.com/a");
+        assert_eq!(
+            p,
+            vec![
+                KeyValue::new("page", "2"),
+                KeyValue::new("limit", "10"),
+                KeyValue::new("flag", "")
+            ]
+        );
+        assert_eq!(
+            url_with_params("https://x.com/a?old=1", &p),
+            "https://x.com/a?page=2&limit=10&flag"
+        );
+        assert_eq!(
+            url_with_params("https://x.com/a?old=1", &[]),
+            "https://x.com/a"
+        );
     }
 
     #[test]
     fn suggested_names() {
-        assert_eq!(suggest_name("GET", "https://api.x.com/users/1?a=b"), "GET /users/1");
+        assert_eq!(
+            suggest_name("GET", "https://api.x.com/users/1?a=b"),
+            "GET /users/1"
+        );
         assert_eq!(suggest_name("POST", "https://api.x.com"), "POST api.x.com");
     }
 }

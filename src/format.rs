@@ -43,7 +43,9 @@ pub fn detect(content_type: Option<&str>, body: &str) -> BodyFormat {
     }
     let t = body.trim_start();
     let lower: String = t.chars().take(200).collect::<String>().to_ascii_lowercase();
-    if (t.starts_with('{') || t.starts_with('[')) && serde_json::from_str::<serde_json::Value>(body).is_ok() {
+    if (t.starts_with('{') || t.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(body).is_ok()
+    {
         BodyFormat::Json
     } else if lower.starts_with("<!doctype html") || lower.contains("<html") {
         BodyFormat::Html
@@ -86,8 +88,10 @@ pub struct MTok<'a> {
     pub text: &'a str,
 }
 
-const VOID_ELEMENTS: &[&str] =
-    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
 
 fn tag_name(tag: &str) -> String {
     tag.trim_start_matches(['<', '/'])
@@ -117,13 +121,20 @@ pub fn markup_tokens(src: &str, html: bool) -> Vec<MTok<'_>> {
     let mut out = Vec::new();
     let mut i = 0;
     let len = src.len();
-    let lower_src = if html { src.to_ascii_lowercase() } else { String::new() };
+    let lower_src = if html {
+        src.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
 
     while i < len {
         let rest = &src[i..];
         if !rest.starts_with('<') {
             let end = rest.find('<').map_or(len, |p| i + p);
-            out.push(MTok { kind: MKind::Text, text: &src[i..end] });
+            out.push(MTok {
+                kind: MKind::Text,
+                text: &src[i..end],
+            });
             i = end;
             continue;
         }
@@ -153,14 +164,22 @@ pub fn markup_tokens(src: &str, html: bool) -> Vec<MTok<'_>> {
             MKind::Open(n) if html && (n == "script" || n == "style") => Some(n.clone()),
             _ => None,
         };
-        out.push(MTok { kind, text: &src[i..end] });
+        out.push(MTok {
+            kind,
+            text: &src[i..end],
+        });
         i = end;
 
         // En HTML, el contenido de <script> y <style> es texto literal.
         if let Some(name) = raw_name {
-            let close = lower_src[i..].find(&format!("</{name}")).map_or(len, |p| i + p);
+            let close = lower_src[i..]
+                .find(&format!("</{name}"))
+                .map_or(len, |p| i + p);
             if close > i {
-                out.push(MTok { kind: MKind::Text, text: &src[i..close] });
+                out.push(MTok {
+                    kind: MKind::Text,
+                    text: &src[i..close],
+                });
             }
             i = close;
         }
@@ -194,7 +213,11 @@ pub fn indent_markup(src: &str, html: bool) -> String {
                 if !is_void {
                     if let (Some(t), Some(c)) = (tokens.get(i + 1), tokens.get(i + 2)) {
                         let short = t.text.trim();
-                        if t.kind == MKind::Text && c.kind == MKind::Close(name.clone()) && short.len() <= 80 && !short.contains('\n') {
+                        if t.kind == MKind::Text
+                            && c.kind == MKind::Close(name.clone())
+                            && short.len() <= 80
+                            && !short.contains('\n')
+                        {
                             line(depth, &format!("{}{}{}", tok.text, short, c.text), &mut out);
                             i += 3;
                             continue;
@@ -315,7 +338,8 @@ impl Painter {
     }
     fn add(&mut self, text: &str, color: Color32) {
         if !text.is_empty() {
-            self.job.append(text, 0.0, TextFormat::simple(self.font.clone(), color));
+            self.job
+                .append(text, 0.0, TextFormat::simple(self.font.clone(), color));
         }
     }
 }
@@ -349,10 +373,19 @@ fn highlight_json(p: &mut Painter, s: &str) {
             }
             let end = (j + 1).min(b.len());
             let next = s[end..].trim_start();
-            (end, if next.starts_with(':') { p.pal.key } else { p.pal.string })
+            (
+                end,
+                if next.starts_with(':') {
+                    p.pal.key
+                } else {
+                    p.pal.string
+                },
+            )
         } else if c == b'-' || c.is_ascii_digit() {
             let mut j = i + 1;
-            while j < b.len() && (b[j].is_ascii_digit() || matches!(b[j], b'.' | b'e' | b'E' | b'+' | b'-')) {
+            while j < b.len()
+                && (b[j].is_ascii_digit() || matches!(b[j], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
                 j += 1;
             }
             (j, p.pal.number)
@@ -394,21 +427,30 @@ fn highlight_tag(p: &mut Painter, tag: &str) {
         i += 1;
     }
     p.add(&tag[..i], p.pal.punct);
-    let name_end = tag[i..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').map_or(b.len(), |x| i + x);
+    let name_end = tag[i..]
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .map_or(b.len(), |x| i + x);
     p.add(&tag[i..name_end], p.pal.keyword);
     i = name_end;
     while i < b.len() {
         let c = b[i];
         if c == b'"' || c == b'\'' {
-            let end = tag[i + 1..].find(c as char).map_or(b.len(), |x| i + 1 + x + 1);
+            let end = tag[i + 1..]
+                .find(c as char)
+                .map_or(b.len(), |x| i + 1 + x + 1);
             p.add(&tag[i..end], p.pal.string);
             i = end;
         } else if c.is_ascii_alphabetic() {
-            let end = tag[i..].find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))).map_or(b.len(), |x| i + x);
+            let end = tag[i..]
+                .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.')))
+                .map_or(b.len(), |x| i + x);
             p.add(&tag[i..end], p.pal.key);
             i = end;
         } else {
-            let end = tag[i..].find(|ch: char| ch.is_alphabetic() || ch == '"' || ch == '\'').map_or(b.len(), |x| i + x).max(i + 1);
+            let end = tag[i..]
+                .find(|ch: char| ch.is_alphabetic() || ch == '"' || ch == '\'')
+                .map_or(b.len(), |x| i + x)
+                .max(i + 1);
             p.add(&tag[i..end], p.pal.punct);
             i = end;
         }
@@ -435,8 +477,36 @@ pub struct HtmlPreview {
 }
 
 const BLOCK_TAGS: &[&str] = &[
-    "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "header", "footer", "nav", "main",
-    "blockquote", "form", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "hr", "dl", "dt", "dd", "body", "aside", "figure",
+    "p",
+    "div",
+    "br",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "table",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "nav",
+    "main",
+    "blockquote",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "pre",
+    "hr",
+    "dl",
+    "dt",
+    "dd",
+    "body",
+    "aside",
+    "figure",
 ];
 
 pub fn decode_entities(s: &str) -> String {
@@ -448,7 +518,12 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        let Some(end) = rest.char_indices().take_while(|(i, _)| *i < 12).find(|(_, c)| *c == ';').map(|(i, _)| i) else {
+        let Some(end) = rest
+            .char_indices()
+            .take_while(|(i, _)| *i < 12)
+            .find(|(_, c)| *c == ';')
+            .map(|(i, _)| i)
+        else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -466,7 +541,9 @@ pub fn decode_entities(s: &str) -> String {
             "hellip" => Some('…'),
             "mdash" => Some('—'),
             "ndash" => Some('–'),
-            e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
+            e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -498,8 +575,16 @@ pub fn html_preview(src: &str) -> HtmlPreview {
     let mut in_li = false;
     let mut in_pre = false;
 
-    let flush = |buf: &mut String, blocks: &mut Vec<Block>, heading: Option<u8>, in_li: bool, in_pre: bool| {
-        let text = if in_pre { buf.trim_matches('\n').to_string() } else { collapse_ws(&decode_entities(buf)) };
+    let flush = |buf: &mut String,
+                 blocks: &mut Vec<Block>,
+                 heading: Option<u8>,
+                 in_li: bool,
+                 in_pre: bool| {
+        let text = if in_pre {
+            buf.trim_matches('\n').to_string()
+        } else {
+            collapse_ws(&decode_entities(buf))
+        };
         let text = if in_pre { decode_entities(&text) } else { text };
         if !text.trim().is_empty() {
             blocks.push(match (heading, in_li, in_pre) {
@@ -514,8 +599,20 @@ pub fn html_preview(src: &str) -> HtmlPreview {
 
     for tok in markup_tokens(src, true) {
         match &tok.kind {
-            MKind::Open(n) if matches!(n.as_str(), "script" | "style" | "noscript" | "svg" | "template") => skip_depth += 1,
-            MKind::Close(n) if matches!(n.as_str(), "script" | "style" | "noscript" | "svg" | "template") => {
+            MKind::Open(n)
+                if matches!(
+                    n.as_str(),
+                    "script" | "style" | "noscript" | "svg" | "template"
+                ) =>
+            {
+                skip_depth += 1
+            }
+            MKind::Close(n)
+                if matches!(
+                    n.as_str(),
+                    "script" | "style" | "noscript" | "svg" | "template"
+                ) =>
+            {
                 skip_depth = skip_depth.saturating_sub(1)
             }
             MKind::Open(n) if n == "title" => in_title = true,
@@ -527,7 +624,9 @@ pub fn html_preview(src: &str) -> HtmlPreview {
                 }
             }
             MKind::Text if skip_depth == 0 => buf.push_str(tok.text),
-            MKind::Open(n) | MKind::Close(n) if skip_depth == 0 && BLOCK_TAGS.contains(&n.as_str()) => {
+            MKind::Open(n) | MKind::Close(n)
+                if skip_depth == 0 && BLOCK_TAGS.contains(&n.as_str()) =>
+            {
                 flush(&mut buf, &mut preview.blocks, heading, in_li, in_pre);
                 let opening = matches!(tok.kind, MKind::Open(_));
                 match n.as_str() {
@@ -560,12 +659,21 @@ mod tests {
 
     #[test]
     fn detects_formats() {
-        assert_eq!(detect(Some("application/json; charset=utf-8"), ""), BodyFormat::Json);
-        assert_eq!(detect(Some("application/problem+json"), ""), BodyFormat::Json);
+        assert_eq!(
+            detect(Some("application/json; charset=utf-8"), ""),
+            BodyFormat::Json
+        );
+        assert_eq!(
+            detect(Some("application/problem+json"), ""),
+            BodyFormat::Json
+        );
         assert_eq!(detect(Some("text/html"), ""), BodyFormat::Html);
         assert_eq!(detect(Some("application/soap+xml"), ""), BodyFormat::Xml);
         assert_eq!(detect(Some("text/plain"), "{\"a\":1}"), BodyFormat::Json);
-        assert_eq!(detect(None, "<!DOCTYPE html><html></html>"), BodyFormat::Html);
+        assert_eq!(
+            detect(None, "<!DOCTYPE html><html></html>"),
+            BodyFormat::Html
+        );
         assert_eq!(detect(None, "<?xml version=\"1.0\"?><a/>"), BodyFormat::Xml);
         assert_eq!(detect(None, "hola"), BodyFormat::Text);
         assert_eq!(detect(None, "{no json"), BodyFormat::Text);
@@ -590,7 +698,10 @@ mod tests {
     #[test]
     fn html_indent_handles_void_and_script() {
         let p = pretty(BodyFormat::Html, "<html><head><meta charset=utf-8><script>if (a<b) x();</script></head><body><br><p>Hola</p></body></html>").unwrap();
-        assert!(p.contains("  <head>\n    <meta charset=utf-8>\n    <script>if (a<b) x();</script>"), "{p}");
+        assert!(
+            p.contains("  <head>\n    <meta charset=utf-8>\n    <script>if (a<b) x();</script>"),
+            "{p}"
+        );
         assert!(p.contains("    <br>\n    <p>Hola</p>"), "{p}");
     }
 
@@ -604,11 +715,37 @@ mod tests {
     #[test]
     fn highlight_covers_text() {
         let text = "{\n  \"a\": \"b\",\n  \"n\": -1.5e3\n}";
-        assert_eq!(highlight(BodyFormat::Json, text, FontId::monospace(12.0), palette(true)).text, text);
+        assert_eq!(
+            highlight(
+                BodyFormat::Json,
+                text,
+                FontId::monospace(12.0),
+                palette(true)
+            )
+            .text,
+            text
+        );
         let xml = "<a x=\"1\">hi</a>";
-        assert_eq!(highlight(BodyFormat::Xml, xml, FontId::monospace(12.0), palette(false)).text, xml);
-        let lines = split_lines(&highlight(BodyFormat::Json, text, FontId::monospace(12.0), palette(true)));
-        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), text.split('\n').collect::<Vec<_>>());
+        assert_eq!(
+            highlight(
+                BodyFormat::Xml,
+                xml,
+                FontId::monospace(12.0),
+                palette(false)
+            )
+            .text,
+            xml
+        );
+        let lines = split_lines(&highlight(
+            BodyFormat::Json,
+            text,
+            FontId::monospace(12.0),
+            palette(true),
+        ));
+        assert_eq!(
+            lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            text.split('\n').collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -633,6 +770,9 @@ mod tests {
 
     #[test]
     fn entities() {
-        assert_eq!(decode_entities("a &lt;b&gt; &#241; &#xF1; &foo; &"), "a <b> ñ ñ &foo; &");
+        assert_eq!(
+            decode_entities("a &lt;b&gt; &#241; &#xF1; &foo; &"),
+            "a <b> ñ ñ &foo; &"
+        );
     }
 }
