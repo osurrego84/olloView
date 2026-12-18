@@ -1,6 +1,9 @@
 // Interfaz gráfica de olloView.
 
 use crate::checks;
+
+#[path = "mock_ui.rs"]
+mod mock_ui;
 use crate::codegen;
 use crate::curl;
 use crate::format::{self, BodyFormat};
@@ -142,6 +145,7 @@ enum ConfirmAction {
     CloseTab(usize),
     /// Cerrar todas las pestañas salvo la indicada (None = todas).
     CloseTabs(Option<Opened>),
+    DeleteMockServer(u64),
     ClearHistory,
 }
 
@@ -316,6 +320,8 @@ pub struct OlloViewApp {
     console_logs: std::collections::HashMap<u64, Vec<ConsoleLine>>,
     script_kind: ScriptKind,
     perf: Option<PerfState>,
+    /// Ventana y servidores de mocks.
+    mocks: mock_ui::MockUi,
     /// Última configuración de prueba de rendimiento (se reutiliza al abrir otra).
     perf_config: perf::PerfConfig,
 }
@@ -1181,6 +1187,7 @@ impl OlloViewApp {
             script_kind: ScriptKind::Pre,
             perf: None,
             perf_config: Default::default(),
+            mocks: Default::default(),
         }
     }
 
@@ -1444,6 +1451,7 @@ impl OlloViewApp {
             .filter(|p| Some(p.origin) == self.opened)
             .map(|p| p.started);
         let mut cancel = false;
+        let mut make_mock = false;
         let entry = self.shown.and_then(|id| self.history.get(id)).cloned();
 
         ui.add_space(6.0);
@@ -1478,8 +1486,24 @@ impl OlloViewApp {
                     history::day_label(e.timestamp),
                     history::time_label(e.timestamp)
                 ));
+                if e.response.is_some() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("\u{E1BC} Crear mock")
+                            .on_hover_text("Convierte esta respuesta en un mock (Herramientas → Mocks)")
+                            .clicked()
+                        {
+                            make_mock = true;
+                        }
+                    });
+                }
             }
         });
+        if make_mock {
+            if let Some(e) = &entry {
+                self.mock_from_entry(e);
+            }
+        }
         if cancel {
             self.pending = None; // el hilo termina solo; su resultado se descarta
         }
@@ -2403,6 +2427,7 @@ impl OlloViewApp {
             }
             ConfirmAction::CloseTab(i) => self.close_tab(i, true),
             ConfirmAction::CloseTabs(keep) => self.close_many(keep, true),
+            ConfirmAction::DeleteMockServer(id) => self.delete_mock_server(id),
             ConfirmAction::ClearHistory => {
                 self.history.entries.clear();
                 self.close_tabs_where(|o| matches!(o, Opened::History(_)));
@@ -4514,6 +4539,7 @@ impl eframe::App for OlloViewApp {
 
         self.runner_window(&ctx);
         self.perf_window(&ctx);
+        self.mocks_window(&ctx);
         self.dialogs(&ctx);
         self.toast_view(&ctx);
     }
@@ -4831,6 +4857,14 @@ impl OlloViewApp {
                     .clicked()
                 {
                     self.dialog = Some(self.vault_dialog());
+                    ui.close();
+                }
+                if ui
+                    .button(format!("\u{E1BC} Mocks ({})…", self.store.mocks.iter().map(|s| s.routes.len()).sum::<usize>()))
+                    .on_hover_text("Respuestas falsas de una API, en tu equipo o compartidas por internet")
+                    .clicked()
+                {
+                    self.open_mocks();
                     ui.close();
                 }
                 if ui

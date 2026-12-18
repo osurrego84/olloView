@@ -455,6 +455,120 @@ pub struct FolderScripts {
     pub post_response: String,
 }
 
+/// Respuesta de un mock: status, headers, body y retardo.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MockResponse {
+    pub status: u16,
+    #[serde(default)]
+    pub headers: Vec<KeyValue>,
+    #[serde(default)]
+    pub body: String,
+    /// Retardo antes de responder, en milisegundos.
+    #[serde(default)]
+    pub delay_ms: u64,
+}
+
+impl Default for MockResponse {
+    fn default() -> Self {
+        Self {
+            status: 200,
+            headers: vec![KeyValue::new("Content-Type", "application/json")],
+            body: "{\n  \"ok\": true\n}".into(),
+            delay_ms: 0,
+        }
+    }
+}
+
+/// De dónde sale el dato que revisa una regla.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum RuleSource {
+    /// Campo del body JSON (ruta tipo `usuario.tipo` o `items[0].id`).
+    #[default]
+    Body,
+    Query,
+    Header,
+    /// Parámetro de la ruta (`:id`).
+    Path,
+}
+
+impl RuleSource {
+    pub const ALL: [RuleSource; 4] = [Self::Body, Self::Query, Self::Header, Self::Path];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Body => "Body (JSON)",
+            Self::Query => "Query param",
+            Self::Header => "Header",
+            Self::Path => "Parámetro de ruta",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum RuleOp {
+    #[default]
+    Equals,
+    NotEquals,
+    Contains,
+    Exists,
+    NotExists,
+}
+
+impl RuleOp {
+    pub const ALL: [RuleOp; 5] = [Self::Equals, Self::NotEquals, Self::Contains, Self::Exists, Self::NotExists];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Equals => "es igual a",
+            Self::NotEquals => "es distinto de",
+            Self::Contains => "contiene",
+            Self::Exists => "existe",
+            Self::NotExists => "no existe",
+        }
+    }
+    pub fn needs_value(self) -> bool {
+        !matches!(self, Self::Exists | Self::NotExists)
+    }
+}
+
+/// Regla de un mock: si el dato cumple la condición, se responde con `response`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MockRule {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source: RuleSource,
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub op: RuleOp,
+    #[serde(default)]
+    pub value: String,
+    pub response: MockResponse,
+}
+
+/// Ruta de un mock: método + ruta (con `:param` y `*`), respuesta estándar y reglas.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MockRoute {
+    pub id: u64,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// GET, POST… o ANY (cualquiera).
+    pub method: String,
+    pub path: String,
+    pub response: MockResponse,
+    #[serde(default)]
+    pub rules: Vec<MockRule>,
+}
+
+/// Servidor de mocks: un puerto local con sus rutas.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MockServer {
+    pub id: u64,
+    pub name: String,
+    pub port: u16,
+    #[serde(default)]
+    pub routes: Vec<MockRoute>,
+}
+
 /// Secreto de la bóveda (client-id, client-secret, tokens…). `value` va siempre cifrado
 /// (AES-256-GCM, ver vault.rs); nunca se guarda ni se muestra en claro.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -603,6 +717,9 @@ pub struct Store {
     /// Bóveda de secretos (valores cifrados).
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Servidores de mocks.
+    #[serde(default)]
+    pub mocks: Vec<MockServer>,
 }
 
 impl Store {

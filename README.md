@@ -32,6 +32,11 @@ Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias
   - Si un header con pinta de privado (`client-secret`, `api-key`, `Authorization`…) tiene el valor a la vista, la pestaña Headers ofrece **Mover a la bóveda**.
   - Al copiar la carpeta a otro equipo o usuario, los secretos no se pueden descifrar (hay que volver a escribirlos).
 - **Pruebas de rendimiento** (⚡ Rendimiento): TPS objetivo, duración, rampa, concurrencia y criterios de aceptación (p95, errores, TPS logrado), con informe en PDF.
+- **Mocks** (Herramientas → Mocks, o **Crear mock** desde cualquier respuesta): servidores de respuestas falsas en `http://localhost:3000`.
+  - Rutas con método y partes variables (`/clientes/:id`, `/api/*`) y una respuesta estándar con status, headers, body y retardo para simular errores y lentitud.
+  - **Reglas**: «si el body (campo JSON), un query param, un header o la ruta es igual a / distinto de / contiene / existe… responde con este status y este body»; responde la primera que se cumpla y, si ninguna, la estándar.
+  - **Registro de llamadas** con la hora, el status y qué respondió; al elegir una llamada se ven los headers y el body con que llegó.
+  - **Compartir por internet** sin instalar nada, como el panel de puertos de VS Code: crea un enlace `https://….lhr.life` con el `ssh` que trae Windows (localhost.run, sin cuenta), o con `cloudflared` si está instalado. El enlace funciona mientras olloView esté abierto; no pongas datos reales en los mocks.
 - **Postman**: importa colecciones v2.0/v2.1 (con sus carpetas, sus scripts de colección, carpeta y request) y entornos; exporta colecciones (clic derecho → Exportar, con las reglas de tests y los scripts) y entornos.
 - **Generar código** (botón **Código**): cURL, Python (requests), JavaScript (fetch) y PowerShell.
 - **Importar cURL** (formatos bash, cmd y PowerShell): `-X`, `-H`, `-d/--data*`, `--json`, `-u`, `-G`, `-I`, `-A`, `-b`, `-F`…
