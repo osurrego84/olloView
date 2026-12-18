@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-// Paleta medida en bancolombia.com: amarillo de los botones y "negro CIB" del texto.
+// Paleta de olloView: amarillo de los botones y casi negro del texto.
 const YELLOW: Color32 = Color32::from_rgb(253, 218, 36);
 const YELLOW_SOFT: Color32 = Color32::from_rgb(255, 249, 214);
 const INK: Color32 = Color32::from_rgb(44, 42, 41);

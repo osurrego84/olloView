@@ -4,6 +4,8 @@
 
 <p align="center">Cliente de APIs de escritorio hecho en Rust (egui/eframe). Antes se llamaba Banconautas.</p>
 
+> olloView es un proyecto independiente: no está afiliado, patrocinado ni respaldado por Postman, Inc. ni por ninguna otra empresa. «Postman» es una marca de su dueño y se menciona solo para indicar compatibilidad (importar y exportar colecciones y scripts).
+
 **Descarga:** la versión portable para Windows 10/11 (64 bits) está en [Releases](../../releases/latest): descomprime el zip y abre `olloView.exe`.
 
 Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias e íconos de línea ([Phosphor](https://phosphoricons.com), MIT).
@@ -62,3 +64,6 @@ cargo build --release     # genera target/release/olloView.exe
 ```
 
 La carpeta `web/` contiene el prototipo HTML/JS anterior.
+
+## Licencia
+olloView se distribuye bajo la [licencia MIT](LICENSE). Los componentes de terceros y sus licencias están en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
