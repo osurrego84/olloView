@@ -663,21 +663,7 @@ fn log_view(ui: &mut egui::Ui, dark: bool, run: Option<&Running>, sel: &mut Opti
     });
     egui::ScrollArea::vertical().id_salt(("mock-log-detail", e.id)).auto_shrink([false, false]).show(ui, |ui| {
         ui.label(RichText::new(format!("Headers recibidos ({})", e.headers.len())).strong());
-        // Nombre a la izquierda (ancho fijo) y valor usando el resto del ancho.
-        let key_w = (ui.available_width() * 0.3).clamp(120.0, 220.0);
-        for (i, (k, v)) in e.headers.iter().enumerate() {
-            let fill = if i % 2 == 0 { ui.visuals().faint_bg_color } else { egui::Color32::TRANSPARENT };
-            egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(egui::vec2(key_w, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        ui.set_width(key_w);
-                        ui.add(egui::Label::new(RichText::new(k).monospace().strong()).truncate()).on_hover_text(k);
-                    });
-                    ui.add(egui::Label::new(RichText::new(v).monospace()).wrap());
-                });
-            });
-        }
+        kv_rows(ui, &e.headers);
         ui.add_space(6.0);
         if e.body.is_empty() {
             ui.weak("Sin body.");

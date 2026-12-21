@@ -34,12 +34,17 @@ pub struct StepResult {
     pub saved: Vec<(String, String)>,
     /// Variables usadas que no estaban definidas.
     pub missing: Vec<String>,
+    /// Paso de navegador: enlace armado con las variables del flujo y navegador elegido.
+    pub link: Option<(String, String)>,
 }
 
 impl StepResult {
     /// Un paso falla si no hubo respuesta, si falla un test o, cuando no tiene tests,
     /// si el status es 400 o mayor.
     pub fn passed(&self) -> bool {
+        if self.link.is_some() {
+            return self.error.is_none();
+        }
         if self.error.is_some() || self.tests.iter().any(|t| !t.passed) {
             return false;
         }
@@ -136,6 +141,41 @@ pub fn start(
             }
             emit(FlowMsg::Running(index));
             let col = step.collection.filter(|c| work.collection(*c).is_some());
+            if step.kind == StepKind::Browser {
+                // No se envía nada: solo se arma el enlace para abrirlo luego con un botón.
+                let vars = script::VarMaps::from_store(&work, col).vars();
+                let mut missing = vec![];
+                let url = vars.apply(step.request.url.trim(), &mut missing);
+                let error = if url.is_empty() {
+                    Some("El paso no tiene enlace.".to_string())
+                } else if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    Some("El enlace debe empezar por http:// o https://.".to_string())
+                } else if !missing.is_empty() {
+                    Some(format!("Faltan variables: {}", missing.iter().map(|m| format!("{{{{{m}}}}}")).collect::<Vec<_>>().join(", ")))
+                } else {
+                    None
+                };
+                let failed = error.is_some();
+                emit(FlowMsg::Done(StepResult {
+                    index,
+                    name: step.request.name.clone(),
+                    method: "WEB".into(),
+                    url: url.clone(),
+                    status: None,
+                    error,
+                    elapsed_ms: 0,
+                    response: None,
+                    tests: vec![],
+                    console: vec![],
+                    saved: vec![],
+                    missing,
+                    link: Some((url, step.browser.clone())),
+                }));
+                if failed && flow.stop_on_error {
+                    halted = true;
+                }
+                continue;
+            }
             let req = step.request.cleaned();
             let vars = script::VarMaps::from_store(&work, col).vars();
             let mut missing = vec![];
@@ -157,6 +197,7 @@ pub fn start(
                 console: ex.console.clone(),
                 saved: vec![],
                 missing,
+                link: None,
             };
             // Lo que cambian los scripts queda en la copia (pm.environment = variables del flujo).
             for change in &ex.changes {
@@ -242,7 +283,7 @@ mod tests {
         let mut r = Request::new(id, name);
         r.method = method.into();
         r.url = url.into();
-        FlowStep { id, enabled: true, request: r, collection: None }
+        FlowStep { id, enabled: true, request: r, collection: None, kind: StepKind::Request, browser: String::new() }
     }
 
     fn run(store: &Store, flow: Flow) -> (Vec<StepResult>, Vec<usize>, Vec<KeyValue>) {
@@ -291,5 +332,27 @@ mod tests {
         assert_eq!(done[0].status, Some(401));
         assert!(!done[0].passed());
         assert_eq!(skipped, vec![0, 2]);
+    }
+
+    #[test]
+    fn el_paso_de_navegador_arma_el_enlace_sin_enviar() {
+        let store = Store::default();
+        let mut flow = Flow::new(1, "Portal");
+        flow.variables.push(KeyValue::new("base", "https://api.test"));
+        let mut login = step(2, "Login", "POST", "{{base}}/login");
+        login.request.raw_type = RawType::Json;
+        login.request.body = "{}".into();
+        login.request.extract.push(Extraction { variable: "token".into(), path: "token".into(), ..Default::default() });
+        let mut web = step(3, "Abrir portal", "GET", "https://portal.test/entrar?t={{token}}");
+        web.kind = StepKind::Browser;
+        web.browser = "edge".into();
+        let mut bad = step(4, "Sin variable", "GET", "https://portal.test/{{no_existe}}");
+        bad.kind = StepKind::Browser;
+        flow.steps = vec![login, web, bad];
+        flow.stop_on_error = false;
+        let (done, _, _) = run(&store, flow);
+        assert_eq!(done[1].link, Some(("https://portal.test/entrar?t=abc123".to_string(), "edge".to_string())));
+        assert!(done[1].passed() && done[1].response.is_none());
+        assert!(!done[2].passed(), "{:?}", done[2].error);
     }
 }

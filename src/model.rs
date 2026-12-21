@@ -465,6 +465,23 @@ pub struct FlowStep {
     pub request: Request,
     #[serde(default)]
     pub collection: Option<u64>,
+    /// Qué hace el paso: enviar el request o preparar un enlace para el navegador.
+    #[serde(default)]
+    pub kind: StepKind,
+    /// Navegador con que se abre el enlace (id de `browser::installed`; vacío = el predeterminado).
+    #[serde(default)]
+    pub browser: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    /// Envía el request.
+    #[default]
+    Request,
+    /// Arma un enlace (la URL del request, con las variables del flujo) para abrirlo en un
+    /// navegador con un botón; nunca se abre solo.
+    Browser,
 }
 
 /// Flujo automatizado: varios requests que se ejecutan en orden y comparten sus propias
@@ -473,6 +490,9 @@ pub struct FlowStep {
 pub struct Flow {
     pub id: u64,
     pub name: String,
+    /// Carpeta donde se muestra en la barra lateral (vacío = sin carpeta).
+    #[serde(default)]
+    pub folder: String,
     #[serde(default)]
     pub description: String,
     /// Variables del flujo ({{nombre}}): valores iniciales de cada ejecución.
@@ -493,6 +513,7 @@ impl Flow {
         Self {
             id,
             name: name.into(),
+            folder: String::new(),
             description: String::new(),
             variables: vec![],
             steps: vec![],
@@ -808,16 +829,34 @@ impl Store {
         }
         let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
         let mut store: Store = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        // Asegura que los ids nuevos no choquen con los existentes.
-        let max_id = store
-            .collections
-            .iter()
-            .flat_map(|c| std::iter::once(c.id).chain(c.requests.iter().map(|r| r.id)))
-            .chain(store.environments.iter().map(|e| e.id))
-            .max()
-            .unwrap_or(0);
-        store.next_id = store.next_id.max(max_id);
+        store.fix_ids();
         Ok(store)
+    }
+
+    /// Lee los datos aunque vengan de otra versión: lo que no se entiende se quita para que
+    /// tome su valor por defecto. Devuelve los datos y la lista de reparaciones hechas.
+    pub fn from_json_lenient(text: &str) -> Result<(Store, Vec<String>), String> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("El archivo no es JSON válido: {e}"))?;
+        let (mut store, repairs) = lenient::<Store>(value)?;
+        store.fix_ids();
+        Ok((store, repairs))
+    }
+
+    /// Asegura que los ids nuevos no choquen con ninguno de los existentes.
+    pub fn fix_ids(&mut self) {
+        fn max_id(v: &serde_json::Value) -> u64 {
+            match v {
+                serde_json::Value::Object(m) => m
+                    .iter()
+                    .map(|(k, v)| if k == "id" { v.as_u64().unwrap_or(0) } else { max_id(v) })
+                    .max()
+                    .unwrap_or(0),
+                serde_json::Value::Array(a) => a.iter().map(max_id).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        let max = serde_json::to_value(&*self).map(|v| max_id(&v)).unwrap_or(0);
+        self.next_id = self.next_id.max(max);
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -829,6 +868,62 @@ impl Store {
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json).map_err(|e| e.to_string())?;
         fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+}
+
+/// Convierte `value` en `T` reparando lo que no encaja: busca el campo que falla, lo quita
+/// (así toma su valor por defecto; si era obligatorio, se quita el elemento que lo contiene)
+/// y vuelve a intentar. Devuelve también qué se reparó.
+pub fn lenient<T: serde::de::DeserializeOwned>(mut value: serde_json::Value) -> Result<(T, Vec<String>), String> {
+    let mut repairs = vec![];
+    for _ in 0..2000 {
+        let err = match serde_path_to_error::deserialize::<_, T>(value.clone()) {
+            Ok(t) => return Ok((t, repairs)),
+            Err(e) => e,
+        };
+        let path: Vec<String> = err
+            .path()
+            .iter()
+            .filter_map(|s| match s {
+                serde_path_to_error::Segment::Seq { index } => Some(format!("[{index}]")),
+                serde_path_to_error::Segment::Map { key } => Some(key.clone()),
+                serde_path_to_error::Segment::Enum { variant } => Some(variant.clone()),
+                serde_path_to_error::Segment::Unknown => None,
+            })
+            .collect();
+        if path.is_empty() || !remove_at(&mut value, &path) {
+            return Err(format!("No se pudo reparar: {}", err.inner()));
+        }
+        let shown = path.iter().fold(String::new(), |acc, s| {
+            if s.starts_with('[') || acc.is_empty() { acc + s } else { acc + "." + s }
+        });
+        repairs.push(format!("{shown}: {} (se dejó por defecto)", err.inner()));
+    }
+    Err("Los datos tienen demasiados errores para repararlos.".into())
+}
+
+/// Quita el valor en `path` (claves de objeto o «[n]» de listas). false si no existe.
+fn remove_at(value: &mut serde_json::Value, path: &[String]) -> bool {
+    let Some((last, parents)) = path.split_last() else { return false };
+    let mut cur = value;
+    for seg in parents {
+        let next = match (seg.strip_prefix('[').and_then(|s| s.strip_suffix(']')).and_then(|n| n.parse::<usize>().ok()), cur) {
+            (Some(i), serde_json::Value::Array(a)) => a.get_mut(i),
+            (None, serde_json::Value::Object(m)) => m.get_mut(seg),
+            _ => None,
+        };
+        match next {
+            Some(n) => cur = n,
+            None => return false,
+        }
+    }
+    match (last.strip_prefix('[').and_then(|s| s.strip_suffix(']')).and_then(|n| n.parse::<usize>().ok()), cur) {
+        (Some(i), serde_json::Value::Array(a)) if i < a.len() => {
+            a.remove(i);
+            true
+        }
+        (None, serde_json::Value::Object(m)) => m.remove(last).is_some(),
+        _ => false,
     }
 }
 
@@ -1063,5 +1158,38 @@ mod tests {
             "GET /users/1"
         );
         assert_eq!(suggest_name("POST", "https://api.x.com"), "POST api.x.com");
+    }
+}
+
+#[cfg(test)]
+mod lenient_tests {
+    use super::*;
+
+    #[test]
+    fn repara_datos_de_otra_version() {
+        // Un request con un tipo de body desconocido, un header roto, un request sin id,
+        // un campo que no existe y un flujo de esta versión.
+        let text = r#"{
+            "collections": [{
+                "id": 5, "name": "API",
+                "requests": [
+                    {"id": 6, "name": "Uno", "method": "GET", "url": "https://x", "raw_type": "yaml", "campo_nuevo": 1,
+                     "headers": [{"key": "A", "value": "1", "enabled": "quizás"}]},
+                    {"name": "Sin id", "method": "GET", "url": "https://y"}
+                ]
+            }],
+            "flows": [{"id": 90, "name": "F", "folder": "Pagos", "steps": []}],
+            "active_env": "no es un número"
+        }"#;
+        let (store, repairs) = Store::from_json_lenient(text).unwrap();
+        let c = &store.collections[0];
+        assert_eq!(c.requests.len(), 1);
+        assert_eq!(c.requests[0].raw_type, RawType::default());
+        assert_eq!(store.flows[0].folder, "Pagos");
+        assert_eq!(store.active_env, None);
+        assert!(repairs.len() >= 3, "{repairs:?}");
+        // Los ids nuevos no chocan con los importados.
+        let mut s = store;
+        assert!(s.new_id() > 90);
     }
 }

@@ -1,5 +1,6 @@
 // Interfaz gráfica de olloView.
 
+use crate::backup;
 use crate::checks;
 
 #[path = "mock_ui.rs"]
@@ -151,6 +152,8 @@ enum ConfirmAction {
     DeleteMockServer(u64),
     DeleteFlow(u64),
     ClearHistory,
+    /// Reemplazar los datos por la exportación leída (en `pending_import`).
+    ImportAll,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -327,6 +330,8 @@ pub struct OlloViewApp {
     /// Ventana y servidores de mocks.
     mocks: mock_ui::MockUi,
     flows: flow_ui::FlowUi,
+    /// Exportación leída que espera confirmación para reemplazar los datos.
+    pending_import: Option<backup::Imported>,
     /// Última configuración de prueba de rendimiento (se reutiliza al abrir otra).
     perf_config: perf::PerfConfig,
 }
@@ -497,6 +502,25 @@ impl egui::Widget for Pressable<'_> {
 /// Envuelve un botón con color propio para que reaccione al presionarlo.
 fn pressable(button: egui::Button<'_>) -> Pressable<'_> {
     Pressable { button, radius: 12 }
+}
+
+/// Filas nombre → valor (headers, variables): el nombre en una columna fija a la izquierda y
+/// el valor usa el resto del ancho, partido en varias líneas si hace falta.
+fn kv_rows(ui: &mut egui::Ui, rows: &[(String, String)]) {
+    let key_w = (ui.available_width() * 0.34).clamp(120.0, 300.0);
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let fill = if i % 2 == 0 { ui.visuals().faint_bg_color } else { Color32::TRANSPARENT };
+        egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(egui::vec2(key_w, 0.0), Layout::left_to_right(Align::Min), |ui| {
+                    ui.set_width(key_w);
+                    ui.add(egui::Label::new(RichText::new(k).monospace().strong()).truncate()).on_hover_text(k);
+                });
+                ui.add(egui::Label::new(RichText::new(v).monospace()).wrap().selectable(true));
+            });
+        });
+    }
 }
 
 /// Botón de la acción principal: pastilla amarilla con texto oscuro (se hunde al presionarlo).
@@ -1180,6 +1204,17 @@ impl OlloViewApp {
         let vault_error = vault::init(&path).err();
         let (store, status) = match Store::load(&path) {
             Ok(store) => (store, String::new()),
+            // Datos de otra versión: se repara lo que no se entiende (con copia del original).
+            Err(_) if std::fs::read_to_string(&path).ok().and_then(|t| Store::from_json_lenient(&t).ok()).is_some() => {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let (store, repairs) = Store::from_json_lenient(&text).unwrap_or_default();
+                let backup = path.with_extension("json.antes-de-reparar");
+                let _ = std::fs::copy(&path, &backup);
+                (
+                    store,
+                    format!("\u{E4E0} Se repararon {} dato(s) que no encajaban con esta versión (quedaron por defecto). Copia del original: {}", repairs.len(), backup.display()),
+                )
+            }
             Err(e) => {
                 // No sobrescribimos un archivo dañado: se aparta con otro nombre.
                 let backup = path.with_extension("json.corrupto");
@@ -1229,6 +1264,7 @@ impl OlloViewApp {
             perf_config: Default::default(),
             mocks: Default::default(),
             flows: Default::default(),
+            pending_import: None,
         }
     }
 
@@ -1393,6 +1429,95 @@ impl OlloViewApp {
             Ok(()) => format!("Colección exportada a {}", path.display()),
             Err(e) => format!("No se pudo exportar: {e}"),
         };
+    }
+
+    fn export_all(&mut self) {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M").to_string();
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Exportar todo olloView")
+            .set_file_name(format!("olloView-{stamp}.olloview.json"))
+            .add_filter("Exportación de olloView", &["json"])
+            .save_file()
+        else {
+            return;
+        };
+        let text = backup::export(&self.store, &backup::ExportSettings { dark: self.dark });
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                let secrets = if self.store.secrets.is_empty() { String::new() } else { format!(" Los {} secretos de la bóveda no se exportan (solo sirven en este equipo).", self.store.secrets.len()) };
+                self.notify(true, "Exportación lista", format!("Se guardó en {}. Puede contener tokens o contraseñas de tus entornos: guárdala en un lugar seguro.{secrets}", path.display()));
+            }
+            Err(e) => self.notify(false, "No se pudo exportar", e.to_string()),
+        }
+    }
+
+    fn import_all(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Importar todo olloView")
+            .add_filter("Exportación de olloView", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let imported = std::fs::read_to_string(&path).map_err(|e| format!("No se pudo leer el archivo: {e}")).and_then(|t| backup::import(&t));
+        match imported {
+            Ok(imp) => {
+                let s = &imp.store;
+                let mut message = format!(
+                    "Se reemplazarán tus datos por los del archivo: {} colecciones, {} entornos, {} flujos, {} mocks y {} paquetes.",
+                    s.collections.len(),
+                    s.environments.len(),
+                    s.flows.len(),
+                    s.mocks.len(),
+                    s.packages.len()
+                );
+                if let Some(v) = &imp.from_version {
+                    message.push_str(&format!(" Exportado con olloView {v}."));
+                }
+                if !imp.repairs.is_empty() {
+                    message.push_str(&format!(" Se repararon {} dato(s) que no encajaban con esta versión (quedan por defecto).", imp.repairs.len()));
+                }
+                message.push_str(" El historial y los secretos de la bóveda de este equipo se conservan, y antes se guarda una copia de seguridad de tus datos actuales. ¿Continuar?");
+                self.pending_import = Some(imp);
+                self.dialog = Some(Dialog::Confirm { message, action: ConfirmAction::ImportAll });
+            }
+            Err(e) => self.notify(false, "No se pudo importar", e),
+        }
+    }
+
+    fn apply_import(&mut self, ctx: &egui::Context) {
+        let Some(imp) = self.pending_import.take() else { return };
+        // Copia de seguridad de los datos actuales.
+        let backup_path = self.path.with_file_name(format!("colecciones-antes-de-importar-{}.json", chrono::Local::now().format("%Y%m%d-%H%M").to_string()));
+        if let Err(e) = self.store.save(&backup_path) {
+            self.notify(false, "No se importó", format!("No se pudo guardar la copia de seguridad: {e}"));
+            return;
+        }
+        let secrets = std::mem::take(&mut self.store.secrets);
+        self.store = imp.store;
+        self.store.secrets = secrets;
+        self.store.fix_ids();
+        if let Some(env) = self.store.active_env {
+            if !self.store.environments.iter().any(|e| e.id == env) {
+                self.store.active_env = None;
+            }
+        }
+        if let Some(s) = imp.settings {
+            if s.dark != self.dark {
+                self.toggle_theme(ctx);
+            }
+        }
+        self.clear_editor();
+        self.flows = Default::default();
+        self.persist();
+        let mut detail = format!("Copia de tus datos anteriores: {}.", backup_path.display());
+        if !imp.repairs.is_empty() {
+            detail = format!("Se repararon {} dato(s). {detail}", imp.repairs.len());
+        }
+        if imp.dropped_secrets > 0 {
+            detail.push_str(&format!(" {} secreto(s) del archivo no se importaron (son de otro equipo).", imp.dropped_secrets));
+        }
+        self.notify(true, "Datos importados", detail);
     }
 
     fn env_dialog(&self) -> Dialog {
@@ -2189,6 +2314,46 @@ impl OlloViewApp {
         }
     }
 
+    /// Ctrl+S: guarda todas las pestañas con cambios (y los flujos). Las que vienen del
+    /// historial no tienen dónde guardarse: si es la activa, se pregunta dónde.
+    fn save_all(&mut self) {
+        self.sync_active();
+        let mut saved = 0;
+        for tab in self.tabs.iter_mut().filter(|t| t.dirty) {
+            if let Opened::Saved(col, req) = tab.opened {
+                if let Some(stored) = self.store.request_mut(col, req) {
+                    *stored = tab.draft.cleaned();
+                    tab.dirty = false;
+                    saved += 1;
+                }
+            }
+        }
+        let pending_history = self.tabs.iter().filter(|t| t.dirty && matches!(t.opened, Opened::History(_))).count();
+        if let Some(t) = self.tabs.get(self.active) {
+            self.dirty = t.dirty;
+        }
+        let flows = self.flows_save_now();
+        if saved > 0 || flows {
+            self.persist();
+        }
+        let mut detail = match saved {
+            0 => "No había requests con cambios.".to_string(),
+            1 => "Se guardó 1 request.".to_string(),
+            n => format!("Se guardaron {n} requests."),
+        };
+        if flows {
+            detail.push_str(" Flujos guardados.");
+        }
+        if pending_history > 0 {
+            detail.push_str(&format!(" {pending_history} del historial necesita(n) «Guardar en colección»."));
+        }
+        if self.side_tab != SideTab::Flows && self.opened.is_some_and(|o| matches!(o, Opened::History(_))) && self.dirty {
+            self.save();
+            return;
+        }
+        self.notify(true, if saved + usize::from(flows) > 0 { "Todo guardado" } else { "Nada que guardar" }, detail);
+    }
+
     fn default_target(&self) -> Target {
         self.selected()
             .map(|(c, _)| c)
@@ -2433,7 +2598,7 @@ impl OlloViewApp {
         });
     }
 
-    fn apply_confirm(&mut self, action: ConfirmAction) {
+    fn apply_confirm(&mut self, action: ConfirmAction, ctx: &egui::Context) {
         match action {
             ConfirmAction::DeleteCollection(c) => {
                 self.store.collections.retain(|x| x.id != c);
@@ -2470,6 +2635,7 @@ impl OlloViewApp {
             ConfirmAction::CloseTabs(keep) => self.close_many(keep, true),
             ConfirmAction::DeleteMockServer(id) => self.delete_mock_server(id),
             ConfirmAction::DeleteFlow(id) => self.delete_flow(id),
+            ConfirmAction::ImportAll => self.apply_import(ctx),
             ConfirmAction::ClearHistory => {
                 self.history.entries.clear();
                 self.close_tabs_where(|o| matches!(o, Opened::History(_)));
@@ -3963,7 +4129,7 @@ impl OlloViewApp {
                 Dialog::Name { value, action, .. } => {
                     self.apply_name(action, value.trim().to_string())
                 }
-                Dialog::Confirm { action, .. } => self.apply_confirm(action),
+                Dialog::Confirm { action, .. } => self.apply_confirm(action, ctx),
                 Dialog::ImportCurl(st) => self.import_curl(st),
                 Dialog::SaveAs(st) => self.save_as(st),
                 Dialog::Environments(mut st) => {
@@ -4477,7 +4643,7 @@ impl eframe::App for OlloViewApp {
         if self.dialog.is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S))
         {
-            self.save();
+            self.save_all();
         }
         if self.dialog.is_none()
             && self.pending.is_none()
@@ -4813,6 +4979,9 @@ impl OlloViewApp {
         let mut export: Option<u64> = None;
         let mut run: Option<u64> = None;
         let mut save = false;
+        let mut save_all = false;
+        let mut export_all = false;
+        let mut import_all = false;
         let mut close_tab = false;
         let mut close_all = false;
         let mut theme = false;
@@ -4851,8 +5020,21 @@ impl OlloViewApp {
                     });
                 });
                 ui.separator();
-                if shortcut(ui, "\u{E248} Guardar request", "Ctrl+S", has_draft) {
+                if ui.add_enabled(has_draft, egui::Button::new("\u{E248} Guardar request")).clicked() {
                     save = true;
+                    ui.close();
+                }
+                if shortcut(ui, "\u{E248} Guardar todo", "Ctrl+S", true) {
+                    save_all = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("\u{EAF0} Exportar todo olloView…").on_hover_text("Ajustes, colecciones, entornos, globales, flujos, mocks y paquetes (sin historial ni secretos de la bóveda)").clicked() {
+                    export_all = true;
+                    ui.close();
+                }
+                if ui.button("\u{E20C} Importar todo olloView…").on_hover_text("Reemplaza tus datos por los de una exportación (se guarda una copia de seguridad antes)").clicked() {
+                    import_all = true;
                     ui.close();
                 }
                 if shortcut(
@@ -4996,6 +5178,15 @@ impl OlloViewApp {
         }
         if save {
             self.save();
+        }
+        if save_all {
+            self.save_all();
+        }
+        if export_all {
+            self.export_all();
+        }
+        if import_all {
+            self.import_all();
         }
         if close_all {
             self.close_many(None, false);

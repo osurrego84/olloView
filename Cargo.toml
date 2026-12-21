@@ -1,6 +1,6 @@
 [package]
 name = "olloview"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "olloView: cliente de APIs (colecciones, requests, scripts, pruebas de rendimiento, importar cURL y Postman)"
 
@@ -25,6 +25,8 @@ rfd = "0.18.0"
 rquickjs = "0.15.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# Ruta del campo que falla al leer datos de otra versión (para repararlos).
+serde_path_to_error = "0.1"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 # Servidor HTTP mínimo para los mocks.

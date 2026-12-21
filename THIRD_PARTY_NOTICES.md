@@ -7,9 +7,9 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 - **Phosphor Icons** (fuente de íconos, vía `egui-phosphor`): MIT. https://phosphoricons.com
 - **QuickJS** (motor de JavaScript de los scripts, vía `rquickjs`): MIT. Copyright (c) 2017-2021 Fabrice Bellard y Charlie Gordon.
 - **Fuentes por defecto de egui** (`epaint_default_fonts`): Ubuntu Light (Ubuntu Font Licence 1.0), Noto Emoji y emoji-icon-font (SIL Open Font License 1.1).
-- Herramientas externas que olloView puede abrir si ya están en el equipo (no se incluyen ni se descargan): OpenSSH de Windows y `cloudflared`.
+- Herramientas externas que olloView puede abrir si ya están en el equipo (no se incluyen ni se descargan): OpenSSH de Windows, `cloudflared` y los navegadores instalados (Chrome, Edge, Brave, Firefox, Opera, Vivaldi) para abrir los enlaces de los flujos.
 
-## Paquetes de Rust (313)
+## Paquetes de Rust (314)
 
 | Paquete | Versión | Licencia | Repositorio |
 |---|---|---|---|
@@ -223,6 +223,7 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 | serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/path-to-error |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | sha1 | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |

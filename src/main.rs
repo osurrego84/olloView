@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod backup;
+mod browser;
 mod checks;
 mod codegen;
 mod curl;

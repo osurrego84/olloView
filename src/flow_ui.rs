@@ -91,11 +91,15 @@ pub struct FlowUi {
 enum Act {
     NewFlow,
     Duplicate(u64),
+    Select(u64),
     Delete(u64),
     Run(u64),
     Stop(u64),
     NewStep,
+    NewBrowserStep,
     AddFrom(u64, u64),
+    /// Mover un flujo a una carpeta ("" = sin carpeta).
+    MoveToFolder(u64, String),
     DuplicateStep(u64),
     DeleteStep(u64),
     Move(u64, isize),
@@ -226,6 +230,11 @@ impl OlloViewApp {
         }
     }
 
+    /// Guarda ya los cambios pendientes de los flujos (Ctrl+S). true si había alguno.
+    pub(super) fn flows_save_now(&mut self) -> bool {
+        self.flows.save_at.take().is_some()
+    }
+
     // ---------- Barra lateral ----------
 
     pub(super) fn flows_list(&mut self, ui: &mut egui::Ui) {
@@ -243,42 +252,79 @@ impl OlloViewApp {
                 ui.add_space(8.0);
                 ui.weak("Aún no hay flujos. Pulsa «+ Nuevo» para encadenar requests: por ejemplo, un login que guarda el token y los requests que lo usan.");
             }
-            for f in &self.store.flows {
-                if !filter.is_empty() && !f.name.to_lowercase().contains(&filter) {
+            // Carpetas (en orden alfabético) y luego los flujos sin carpeta.
+            let mut folders: Vec<String> = self.store.flows.iter().map(|f| f.folder.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            folders.sort_by_key(|s| s.to_lowercase());
+            folders.dedup();
+            let visible = |f: &Flow| filter.is_empty() || f.name.to_lowercase().contains(&filter) || f.folder.to_lowercase().contains(&filter);
+            for folder in &folders {
+                let n = self.store.flows.iter().filter(|f| f.folder.trim() == folder && visible(f)).count();
+                if n == 0 {
                     continue;
                 }
-                let sel = self.flows.sel == Some(f.id);
-                let running = self.flows.runs.iter().any(|r| r.flow == f.id && r.handle.is_some());
-                let color = if sel { INK } else { ui.visuals().text_color() };
-                let mut job = LayoutJob::default();
-                let body = TextStyle::Body.resolve(ui.style());
-                job.append(&format!("{ICON}  {}", f.name), 0.0, egui::TextFormat::simple(body, color));
-                let small = TextStyle::Small.resolve(ui.style());
-                let extra = if running { "  · ejecutando…".to_string() } else { format!("  · {} pasos", f.steps.len()) };
-                job.append(&extra, 0.0, egui::TextFormat::simple(small, if sel { INK } else { ui.visuals().weak_text_color() }));
-                let r = ui.add(egui::Button::selectable(sel, job).truncate());
-                if r.clicked() {
-                    self.flows.sel = Some(f.id);
-                    self.flows.step = f.steps.first().map(|s| s.id);
-                }
-                r.context_menu(|ui| {
-                    if ui.button("\u{E3D0} Ejecutar").clicked() {
-                        acts.push(Act::Run(f.id));
-                        ui.close();
-                    }
-                    if ui.button("\u{E1CA} Duplicar").clicked() {
-                        acts.push(Act::Duplicate(f.id));
-                        ui.close();
-                    }
-                    if ui.button("\u{E4A6} Eliminar").clicked() {
-                        acts.push(Act::Delete(f.id));
-                        ui.close();
-                    }
-                });
+                let has_sel = self.flows.sel.is_some_and(|id| self.store.flows.iter().any(|f| f.id == id && f.folder.trim() == folder));
+                egui::CollapsingHeader::new(RichText::new(format!("\u{E24A}  {folder}  ({n})")).strong())
+                    .id_salt(("flow-folder", folder))
+                    .default_open(true)
+                    .open(if !filter.is_empty() || has_sel { Some(true) } else { None })
+                    .show(ui, |ui| {
+                        for f in self.store.flows.iter().filter(|f| f.folder.trim() == folder && visible(f)) {
+                            self.flow_row(ui, f, &folders, &mut acts);
+                        }
+                    });
+            }
+            for f in self.store.flows.iter().filter(|f| f.folder.trim().is_empty() && visible(f)) {
+                self.flow_row(ui, f, &folders, &mut acts);
             }
         });
         let ctx = ui.ctx().clone();
         self.flow_acts(acts, &ctx);
+    }
+
+    /// Una fila de la lista de flujos, con su menú contextual.
+    fn flow_row(&self, ui: &mut egui::Ui, f: &Flow, folders: &[String], acts: &mut Vec<Act>) {
+        let sel = self.flows.sel == Some(f.id);
+        let running = self.flows.runs.iter().any(|r| r.flow == f.id && r.handle.is_some());
+        let color = if sel { INK } else { ui.visuals().text_color() };
+        let mut job = LayoutJob::default();
+        let body = TextStyle::Body.resolve(ui.style());
+        job.append(&format!("{ICON}  {}", f.name), 0.0, egui::TextFormat::simple(body, color));
+        let small = TextStyle::Small.resolve(ui.style());
+        let extra = if running { "  · ejecutando…".to_string() } else { format!("  · {} pasos", f.steps.len()) };
+        job.append(&extra, 0.0, egui::TextFormat::simple(small, if sel { INK } else { ui.visuals().weak_text_color() }));
+        let r = ui.add(egui::Button::selectable(sel, job).truncate());
+        if r.clicked() {
+            acts.push(Act::Select(f.id));
+        }
+        r.context_menu(|ui| {
+            if ui.button("\u{E3D0} Ejecutar").clicked() {
+                acts.push(Act::Run(f.id));
+                ui.close();
+            }
+            if ui.button("\u{E1CA} Duplicar").clicked() {
+                acts.push(Act::Duplicate(f.id));
+                ui.close();
+            }
+            ui.menu_button("\u{E24A} Mover a carpeta", |ui| {
+                for folder in folders.iter().filter(|x| x.as_str() != f.folder.trim()) {
+                    if ui.button(format!("\u{E24A} {folder}")).clicked() {
+                        acts.push(Act::MoveToFolder(f.id, folder.clone()));
+                        ui.close();
+                    }
+                }
+                if !f.folder.trim().is_empty() && ui.button("Sin carpeta").clicked() {
+                    acts.push(Act::MoveToFolder(f.id, String::new()));
+                    ui.close();
+                }
+                ui.separator();
+                ui.weak("Para una carpeta nueva, escribe su nombre");
+                ui.weak("en «Carpeta» al abrir el flujo.");
+            });
+            if ui.button("\u{E4A6} Eliminar").clicked() {
+                acts.push(Act::Delete(f.id));
+                ui.close();
+            }
+        });
     }
 
     fn flow_acts(&mut self, acts: Vec<Act>, ctx: &egui::Context) {
@@ -287,7 +333,10 @@ impl OlloViewApp {
                 Act::NewFlow => {
                     let id = self.store.new_id();
                     let n = self.store.flows.len() + 1;
-                    self.store.flows.push(Flow::new(id, format!("Flujo {n}")));
+                    let mut f = Flow::new(id, format!("Flujo {n}"));
+                    // Se crea en la carpeta del flujo abierto.
+                    f.folder = self.flows.sel.and_then(|s| self.store.flows.iter().find(|x| x.id == s)).map(|x| x.folder.clone()).unwrap_or_default();
+                    self.store.flows.push(f);
                     self.flows.sel = Some(id);
                     self.flows.step = None;
                     self.flows.tab = FlowTab::Steps;
@@ -313,6 +362,16 @@ impl OlloViewApp {
                     });
                 }
                 Act::Run(id) => self.run_flow(id, ctx),
+                Act::Select(id) => {
+                    self.flows.sel = Some(id);
+                    self.flows.step = self.store.flows.iter().find(|f| f.id == id).and_then(|f| f.steps.first()).map(|s| s.id);
+                }
+                Act::MoveToFolder(id, folder) => {
+                    if let Some(f) = self.store.flows.iter_mut().find(|f| f.id == id) {
+                        f.folder = folder;
+                    }
+                    self.persist();
+                }
                 Act::Stop(id) => {
                     for r in self.flows.runs.iter().filter(|r| r.flow == id) {
                         if let Some(h) = &r.handle {
@@ -320,7 +379,7 @@ impl OlloViewApp {
                         }
                     }
                 }
-                Act::NewStep | Act::AddFrom(..) | Act::DuplicateStep(_) | Act::DeleteStep(_) | Act::Move(..) => {
+                Act::NewStep | Act::NewBrowserStep | Act::AddFrom(..) | Act::DuplicateStep(_) | Act::DeleteStep(_) | Act::Move(..) => {
                     let Some(fid) = self.flows.sel else { continue };
                     let new_id = self.store.new_id();
                     let source = match &a {
@@ -334,13 +393,20 @@ impl OlloViewApp {
                             let mut r = Request::new(new_id, format!("Paso {}", flow.steps.len() + 1));
                             r.body_mode = BodyMode::Raw;
                             r.raw_type = RawType::Json;
-                            flow.steps.push(FlowStep { id: new_id, enabled: true, request: r, collection: None });
+                            flow.steps.push(FlowStep { id: new_id, enabled: true, request: r, collection: None, kind: StepKind::Request, browser: String::new() });
+                            self.flows.step = Some(new_id);
+                        }
+                        Act::NewBrowserStep => {
+                            let r = Request::new(new_id, "Abrir en el navegador");
+                            // Por defecto, el primer navegador instalado (o el predeterminado).
+                            let browser = crate::browser::installed().get(1).map(|b| b.id.to_string()).unwrap_or_default();
+                            flow.steps.push(FlowStep { id: new_id, enabled: true, request: r, collection: None, kind: StepKind::Browser, browser });
                             self.flows.step = Some(new_id);
                         }
                         Act::AddFrom(..) => {
                             let Some((col, mut r)) = source else { continue };
                             r.id = new_id;
-                            flow.steps.push(FlowStep { id: new_id, enabled: true, request: r, collection: col });
+                            flow.steps.push(FlowStep { id: new_id, enabled: true, request: r, collection: col, kind: StepKind::Request, browser: String::new() });
                             self.flows.step = Some(new_id);
                         }
                         Act::DuplicateStep(sid) => {
@@ -400,7 +466,7 @@ impl OlloViewApp {
             flow: id,
             seq: self.flows.seq,
             notified: false,
-            steps: flow.steps.iter().map(|s| (s.request.method.clone(), s.request.name.clone())).collect(),
+            steps: flow.steps.iter().map(|s| (if s.kind == StepKind::Browser { "WEB".to_string() } else { s.request.method.clone() }, s.request.name.clone())).collect(),
             state: vec![StepState::Pending; flow.steps.len()],
             results: vec![],
             handle: Some(handle),
@@ -450,10 +516,39 @@ impl OlloViewApp {
                 }
             });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             changed |= ui
-                .add(TextEdit::singleline(&mut flow.description).hint_text("Para qué sirve este flujo (opcional)").desired_width(ui.available_width() * 0.5))
+                .add(TextEdit::singleline(&mut flow.description).hint_text("Para qué sirve este flujo (opcional)").desired_width((ui.available_width() * 0.36).clamp(160.0, 420.0)))
                 .changed();
+            ui.label("\u{E24A}").on_hover_text("Carpeta");
+            changed |= ui
+                .add(TextEdit::singleline(&mut flow.folder).hint_text("Carpeta").desired_width(110.0))
+                .on_hover_text("Carpeta donde se agrupa en la barra lateral. Escribe un nombre nuevo para crearla.")
+                .changed();
+            let folders: Vec<String> = {
+                let mut v: Vec<String> = self.store.flows.iter().map(|f| f.folder.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                v.sort_by_key(|s| s.to_lowercase());
+                v.dedup();
+                v
+            };
+            if !folders.is_empty() {
+                ui.menu_button("\u{E136}", |ui| {
+                    for f in &folders {
+                        if ui.button(format!("\u{E24A} {f}")).clicked() {
+                            flow.folder = f.clone();
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Sin carpeta").clicked() {
+                        flow.folder.clear();
+                        changed = true;
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("Elegir una carpeta existente");
+            }
             changed |= ui.checkbox(&mut flow.stop_on_error, "Detener si un paso falla").on_hover_text("Un paso falla si no hay respuesta, si falla un test o, si no tiene tests, si responde 400 o más").changed();
             ui.weak("Espera entre pasos");
             changed |= ui.add(egui::DragValue::new(&mut flow.delay_ms).range(0..=60_000).suffix(" ms").speed(10.0)).changed();
@@ -520,9 +615,12 @@ impl OlloViewApp {
             ui.allocate_ui_with_layout(egui::vec2(LIST_W, avail.y), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_height(avail.y);
                 ui.set_width(LIST_W);
-                ui.horizontal(|ui| {
-                    if ui.button("\u{E3D4} Paso").on_hover_text("Paso nuevo en blanco").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("\u{E3D4} Paso").on_hover_text("Request nuevo en blanco").clicked() {
                         acts.push(Act::NewStep);
+                    }
+                    if ui.button("\u{E288} Navegador").on_hover_text("Paso que arma un enlace con los datos del flujo y te deja abrirlo en el navegador con un botón").clicked() {
+                        acts.push(Act::NewBrowserStep);
                     }
                     ui.menu_button("\u{E24A} Desde colección", |ui| {
                         if self.store.collections.is_empty() {
@@ -562,8 +660,9 @@ impl OlloViewApp {
                             let body = TextStyle::Body.resolve(ui.style());
                             let fg = if sel { INK } else { ui.visuals().text_color() };
                             job.append(&format!("{}. ", i + 1), 0.0, egui::TextFormat::simple(body.clone(), fg));
-                            let m = if s.request.method == "DELETE" { "DEL" } else { s.request.method.as_str() };
-                            job.append(m, 0.0, egui::TextFormat::simple(small, if sel { INK } else { method_color(dark, &s.request.method) }));
+                            let m = if s.kind == StepKind::Browser { "WEB" } else if s.request.method == "DELETE" { "DEL" } else { s.request.method.as_str() };
+                            let mc = if s.kind == StepKind::Browser { accent_ink(dark) } else { method_color(dark, &s.request.method) };
+                            job.append(m, 0.0, egui::TextFormat::simple(small, if sel { INK } else { mc }));
                             job.append(&s.request.name, 6.0, egui::TextFormat::simple(body, fg));
                             let r = ui.scope(|ui| {
                                 if !s.enabled {
@@ -636,6 +735,9 @@ impl OlloViewApp {
             None if step.collection.is_some() => "La colección de origen ya no existe.".to_string(),
             None => "Paso propio del flujo.".to_string(),
         };
+        if step.kind == StepKind::Browser {
+            return changed | browser_step_editor(ui, step);
+        }
         ui.add(egui::Label::new(RichText::new(origin).weak().small()).truncate());
         let r = &mut step.request;
         ui.horizontal(|ui| {
@@ -842,6 +944,7 @@ impl OlloViewApp {
                     };
                     let on = run.selected == Some(i);
                     let status = match (state, result) {
+                        (StepState::Done(_), Some(r)) if r.link.is_some() => if r.error.is_some() { "error".into() } else { "enlace".into() },
                         (StepState::Done(_), Some(r)) => r.status.map_or("error".to_string(), |s| s.to_string()),
                         (StepState::Running, _) => "…".into(),
                         (StepState::Skipped, _) => "—".into(),
@@ -885,7 +988,7 @@ impl OlloViewApp {
             ui.label(RichText::new(&result.method).strong().color(method_color(dark, &result.method)));
             ui.add(egui::Label::new(RichText::new(&result.url).monospace()).truncate());
         });
-        ui.horizontal(|ui| {
+        if result.link.is_none() { ui.horizontal(|ui| {
             match result.status {
                 Some(s) => {
                     let reason = result.response.as_ref().map(|r| r.reason.clone()).unwrap_or_default();
@@ -902,9 +1005,15 @@ impl OlloViewApp {
             if !result.missing.is_empty() {
                 ui.colored_label(ERROR_RED, format!("\u{E4E0} Sin definir: {}", result.missing.iter().map(|m| format!("{{{{{m}}}}}")).collect::<Vec<_>>().join(", ")));
             }
-        });
+        }); }
         if let Some(e) = &result.error {
             ui.colored_label(ERROR_RED, e);
+        }
+        if let Some((url, browser)) = result.link.clone() {
+            if let Some((ok, title, detail)) = link_card(ui, &url, &browser) {
+                self.notify(ok, title, detail);
+            }
+            return;
         }
         ui.horizontal(|ui| {
             let n_h = result.response.as_ref().map_or(0, |r| r.headers.len());
@@ -965,14 +1074,19 @@ impl OlloViewApp {
                     });
             }
             RespTab::Headers => {
-                egui::ScrollArea::vertical().id_salt("flow-resp-headers").show(ui, |ui| {
-                    egui::Grid::new("flow-resp-headers-grid").striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
-                        for (k, v) in result.response.iter().flat_map(|r| r.headers.iter()) {
-                            ui.label(RichText::new(k).monospace().strong());
-                            ui.add(egui::Label::new(RichText::new(v).monospace()).wrap());
-                            ui.end_row();
-                        }
-                    });
+                let headers: Vec<(String, String)> = result.response.iter().flat_map(|r| r.headers.iter().cloned()).collect();
+                if headers.is_empty() {
+                    ui.weak("Sin headers.");
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.weak(format!("{} headers de la respuesta", headers.len()));
+                    if ui.small_button("\u{E1CA} Copiar headers").clicked() {
+                        ui.ctx().copy_text(headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect());
+                    }
+                });
+                egui::ScrollArea::vertical().id_salt(("flow-resp-headers", run.seq, sel)).auto_shrink([false, false]).show(ui, |ui| {
+                    kv_rows(ui, &headers);
                 });
             }
             RespTab::Tests => {
@@ -994,24 +1108,16 @@ impl OlloViewApp {
                 if result.saved.is_empty() {
                     ui.weak("Este paso no guardó variables. Añádelas en Pasos → Tests y variables.");
                 }
-                egui::Grid::new("flow-saved").striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
-                    for (k, v) in &result.saved {
-                        ui.label(RichText::new(format!("{{{{{k}}}}}")).monospace().strong());
-                        ui.add(egui::Label::new(RichText::new(short(v, 300)).monospace()).wrap());
-                        ui.end_row();
+                egui::ScrollArea::vertical().id_salt(("flow-saved", run.seq, sel)).auto_shrink([false, false]).show(ui, |ui| {
+                    let saved: Vec<(String, String)> = result.saved.iter().map(|(k, v)| (format!("{{{{{k}}}}}"), short(v, 300))).collect();
+                    kv_rows(ui, &saved);
+                    if run.finished.is_some() && !run.vars.is_empty() {
+                        ui.add_space(8.0);
+                        ui.strong("Variables del flujo al terminar");
+                        let vars: Vec<(String, String)> = run.vars.iter().map(|kv| (kv.key.clone(), short(&kv.value, 300))).collect();
+                        kv_rows(ui, &vars);
                     }
                 });
-                if run.finished.is_some() && !run.vars.is_empty() {
-                    ui.add_space(8.0);
-                    ui.strong("Variables del flujo al terminar");
-                    egui::Grid::new("flow-final-vars").striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
-                        for kv in &run.vars {
-                            ui.label(RichText::new(&kv.key).monospace());
-                            ui.add(egui::Label::new(RichText::new(short(&kv.value, 300)).monospace()).wrap());
-                            ui.end_row();
-                        }
-                    });
-                }
             }
             RespTab::Console => {
                 if result.console.is_empty() {
@@ -1025,6 +1131,93 @@ impl OlloViewApp {
             }
         }
     }
+}
+
+/// Editor de un paso «Abrir en el navegador»: navegador y enlace con variables del flujo.
+fn browser_step_editor(ui: &mut egui::Ui, step: &mut FlowStep) -> bool {
+    let mut changed = false;
+    ui.add(egui::Label::new(RichText::new("Arma un enlace con los datos de los pasos anteriores. No se abre solo: al ejecutar el flujo aparece un botón para abrirlo.").weak()).wrap());
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Navegador");
+        egui::ComboBox::from_id_salt(("flow-browser", step.id))
+            .width(220.0)
+            .selected_text(crate::browser::name_of(&step.browser))
+            .show_ui(ui, |ui| {
+                for b in crate::browser::installed() {
+                    changed |= ui.selectable_value(&mut step.browser, b.id.to_string(), b.name).changed();
+                }
+            });
+        let n = crate::browser::installed().len() - 1;
+        ui.weak(match n {
+            0 => "No se encontraron navegadores: se usará el predeterminado.".to_string(),
+            1 => "1 navegador encontrado en este equipo.".to_string(),
+            n => format!("{n} navegadores encontrados en este equipo."),
+        });
+    });
+    ui.add_space(4.0);
+    ui.label("Enlace");
+    changed |= ui
+        .add(
+            TextEdit::multiline(&mut step.request.url)
+                .font(TextStyle::Monospace)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("https://portal.ejemplo.com/entrar?token={{token}}&cliente={{cliente_id}}"),
+        )
+        .changed();
+    // El enlace va en una sola línea aunque se escriba en varias.
+    if step.request.url.contains('\n') {
+        step.request.url = step.request.url.replace(['\r', '\n'], "");
+        changed = true;
+    }
+    ui.add(egui::Label::new(RichText::new("Usa {{variable}} con lo que guardaron los pasos anteriores o las variables del flujo. Debe empezar por https:// o http://.").weak().small()).wrap());
+    changed
+}
+
+/// Tarjeta del enlace de un paso de navegador: el enlace y los botones para abrirlo.
+/// Devuelve un aviso para mostrar (ok, título, detalle) si se pulsó algo.
+fn link_card(ui: &mut egui::Ui, url: &str, browser: &str) -> Option<(bool, String, String)> {
+    let mut note = None;
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("\u{E2E2}  Enlace armado con los datos del flujo").strong());
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(url).monospace()).wrap().selectable(true));
+            ui.add_space(8.0);
+            let ok = url.starts_with("http://") || url.starts_with("https://");
+            ui.horizontal_wrapped(|ui| {
+                let label = format!("\u{E5DE} Abrir en {}", crate::browser::name_of(browser).replace(" (no instalado)", ""));
+                let open = |id: &str| match crate::browser::open(id, url) {
+                    Ok(()) => Some((true, "Enlace abierto".to_string(), format!("Se abrió en {}.", crate::browser::name_of(id)))),
+                    Err(e) => Some((false, "No se pudo abrir".to_string(), e)),
+                };
+                if ui.add_enabled(ok, primary_button(label)).on_hover_text("Abre el enlace en el navegador del paso").clicked() {
+                    note = open(browser);
+                }
+                ui.add_enabled_ui(ok, |ui| {
+                    ui.menu_button("Abrir con…", |ui| {
+                        for b in crate::browser::installed() {
+                            if ui.button(b.name).clicked() {
+                                note = open(b.id);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if ui.button("\u{E1CA} Copiar enlace").clicked() {
+                    ui.ctx().copy_text(url.to_string());
+                    note = Some((true, "Enlace copiado".to_string(), "Pégalo donde lo necesites.".to_string()));
+                }
+            });
+        });
+    note
 }
 
 /// Dibuja los pasos como bloques isométricos sobre un camino en zigzag. Devuelve el paso pulsado.
@@ -1140,6 +1333,7 @@ fn iso_canvas(ui: &mut egui::Ui, dark: bool, run: &FlowRun, max_h: f32) -> Optio
         let below = pb + down + egui::vec2(0.0, 6.0);
         labels.push((below, short(name, 20), 12.5 * s, ui.visuals().text_color()));
         let detail = match (state, result) {
+            (StepState::Done(_), Some(r)) if r.link.is_some() => if r.error.is_some() { "enlace con errores".into() } else { "enlace listo".into() },
             (StepState::Done(_), Some(r)) => match r.status {
                 Some(s) => format!("{s} · {} ms", r.elapsed_ms),
                 None => "sin respuesta".into(),
@@ -1149,6 +1343,7 @@ fn iso_canvas(ui: &mut egui::Ui, dark: bool, run: &FlowRun, max_h: f32) -> Optio
             _ => "en espera".into(),
         };
         let detail_color = match (state, result) {
+            (StepState::Done(_), Some(r)) if r.link.is_some() => if r.error.is_some() { ERROR_RED } else { status_color(dark, 200) },
             (StepState::Done(_), Some(r)) => r.status.map_or(ERROR_RED, |s| status_color(dark, s)),
             _ => ui.visuals().weak_text_color(),
         };
