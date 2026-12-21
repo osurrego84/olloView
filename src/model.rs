@@ -455,6 +455,53 @@ pub struct FolderScripts {
     pub post_response: String,
 }
 
+/// Paso de un flujo: una copia propia de un request y, si vino de una colección, cuál
+/// (para heredar su auth, sus variables y sus scripts).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FlowStep {
+    pub id: u64,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub request: Request,
+    #[serde(default)]
+    pub collection: Option<u64>,
+}
+
+/// Flujo automatizado: varios requests que se ejecutan en orden y comparten sus propias
+/// variables (un paso puede guardar datos de su respuesta para usarlos en los siguientes).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Flow {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Variables del flujo ({{nombre}}): valores iniciales de cada ejecución.
+    #[serde(default)]
+    pub variables: Vec<KeyValue>,
+    #[serde(default)]
+    pub steps: Vec<FlowStep>,
+    /// Detener la ejecución cuando un paso falla.
+    #[serde(default = "yes")]
+    pub stop_on_error: bool,
+    /// Espera entre pasos (ms).
+    #[serde(default)]
+    pub delay_ms: u64,
+}
+
+impl Flow {
+    pub fn new(id: u64, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            description: String::new(),
+            variables: vec![],
+            steps: vec![],
+            stop_on_error: true,
+            delay_ms: 0,
+        }
+    }
+}
+
 /// Respuesta de un mock: status, headers, body y retardo.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MockResponse {
@@ -720,6 +767,9 @@ pub struct Store {
     /// Servidores de mocks.
     #[serde(default)]
     pub mocks: Vec<MockServer>,
+    /// Flujos automatizados.
+    #[serde(default)]
+    pub flows: Vec<Flow>,
 }
 
 impl Store {

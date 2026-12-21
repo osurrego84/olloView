@@ -9,6 +9,7 @@ mod format;
 mod history;
 mod http;
 mod logo_raster;
+mod flow;
 mod mock;
 mod model;
 mod pdf;

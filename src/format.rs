@@ -345,6 +345,78 @@ impl Painter {
 }
 
 /// Texto con colores según el formato. Para textos muy grandes no se colorea.
+/// Quita los comentarios `//` (hasta el final de la línea) que no estén dentro de un texto
+/// entre comillas, y las comas que quedan colgando antes de `}` o `]` al comentar la última
+/// línea. Las líneas que eran solo comentario desaparecen. Devuelve None si no había comentarios.
+pub fn strip_comments(s: &str) -> Option<String> {
+    if !s.contains("//") {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut found = false;
+    for line in s.split_inclusive('\n') {
+        let b = line.as_bytes();
+        let (mut i, mut in_str, mut cut) = (0, false, None);
+        while i < b.len() {
+            match b[i] {
+                b'\\' if in_str => i += 1,
+                b'"' => in_str = !in_str,
+                b'/' if !in_str && b.get(i + 1) == Some(&b'/') => {
+                    cut = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        match cut {
+            None => out.push_str(line),
+            Some(k) => {
+                found = true;
+                let code = line[..k].trim_end();
+                if !code.trim().is_empty() {
+                    out.push_str(code);
+                    if line.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+    // Comas colgantes: `,` seguida (saltando espacios) de `}` o `]`, fuera de textos.
+    let b = out.as_bytes();
+    let mut clean = String::with_capacity(out.len());
+    let (mut in_str, mut i) = (false, 0);
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if c == b'\\' {
+                clean.push_str(&out[i..(i + 2).min(b.len())]);
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_str = false;
+            }
+        } else if c == b'"' {
+            in_str = true;
+        } else if c == b',' {
+            let next = out[i + 1..].trim_start();
+            if next.starts_with('}') || next.starts_with(']') {
+                i += 1;
+                continue;
+            }
+        }
+        let ch = out[i..].chars().next().unwrap_or(' ');
+        clean.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(clean)
+}
+
 pub fn highlight(format: BodyFormat, text: &str, font: FontId, pal: Palette) -> LayoutJob {
     let mut p = Painter::new(font, pal);
     if text.len() > MAX_COLORED {
@@ -381,6 +453,10 @@ fn highlight_json(p: &mut Painter, s: &str) {
                     p.pal.string
                 },
             )
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            // Comentario // (olloView lo quita antes de enviar).
+            let end = s[i..].find('\n').map_or(b.len(), |k| i + k);
+            (end, p.pal.comment)
         } else if c == b'-' || c.is_ascii_digit() {
             let mut j = i + 1;
             while j < b.len()
@@ -656,6 +732,18 @@ pub fn html_preview(src: &str) -> HtmlPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comentarios_en_el_body() {
+        let body = "{\n  // quién hace la petición\n  \"url\": \"https://x.com/a//b\", // la URL no se toca\n  \"n\": 1,\n  // \"viejo\": 2\n}";
+        let clean = strip_comments(body).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&clean).unwrap();
+        assert_eq!(v["url"], "https://x.com/a//b");
+        assert_eq!(v["n"], 1);
+        assert!(v.get("viejo").is_none());
+        // «//» dentro de un texto no es comentario.
+        assert_eq!(strip_comments("{\"a\": \"http://x\"}"), None);
+    }
 
     #[test]
     fn detects_formats() {

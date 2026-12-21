@@ -34,6 +34,11 @@ Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias
   - Si un header con pinta de privado (`client-secret`, `api-key`, `Authorization`…) tiene el valor a la vista, la pestaña Headers ofrece **Mover a la bóveda**.
   - Al copiar la carpeta a otro equipo o usuario, los secretos no se pueden descifrar (hay que volver a escribirlos).
 - **Pruebas de rendimiento** (⚡ Rendimiento): TPS objetivo, duración, rampa, concurrencia y criterios de aceptación (p95, errores, TPS logrado), con informe en PDF.
+- **Flujos automatizados** (pestaña **Flujos**, entre Colecciones e Historial): varios requests que se ejecutan en orden.
+  - Cada paso es una copia propia de un request (en blanco o **desde una colección**, heredando su auth y sus variables); se pueden activar, reordenar y duplicar.
+  - **Variables del flujo**: valores iniciales propios que ganan a las del entorno; un paso guarda datos de su respuesta (p. ej. `token ← JSON data.token`) y los siguientes los usan con `{{token}}`. Un flujo nunca cambia tus entornos, colecciones ni globales. La pestaña Variables muestra de dónde sale cada `{{variable}}` que usan los pasos.
+  - **Ejecución en vista isométrica**: un bloque por paso sobre un camino en zigzag (amarillo mientras corre, verde si va bien, rojo si falla, gris si no se ejecutó); al pulsar un bloque o su chip se ve su respuesta (body, headers, tests, variables guardadas y consola). Opción «Detener si un paso falla» y espera entre pasos.
+- **Comentarios `//` en los body**: en JSON (y en Text cuando el resultado es JSON) lo que va después de `//` es un comentario: se ve en verde y no se envía; las comas que quedan colgando se quitan.
 - **Mocks** (Herramientas → Mocks, o **Crear mock** desde cualquier respuesta): servidores de respuestas falsas en `http://localhost:3000`.
   - Rutas con método y partes variables (`/clientes/:id`, `/api/*`) y una respuesta estándar con status, headers, body y retardo para simular errores y lentitud.
   - **Reglas**: «si el body (campo JSON), un query param, un header o la ruta es igual a / distinto de / contiene / existe… responde con este status y este body»; responde la primera que se cumpla y, si ninguna, la estándar.

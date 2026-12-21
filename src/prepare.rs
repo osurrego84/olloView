@@ -42,6 +42,21 @@ impl Prepared {
     }
 }
 
+/// Body raw sin los comentarios `//`: siempre en JSON; en Text solo si así queda un JSON
+/// válido (para no tocar textos con «//» que no son comentarios). XML, HTML y JavaScript
+/// se envían tal cual.
+fn body_without_comments(req: &Request, vars: &Vars) -> String {
+    let stripped = match req.raw_type {
+        RawType::Json | RawType::Text => crate::format::strip_comments(&req.body),
+        _ => None,
+    };
+    match stripped {
+        Some(s) if req.raw_type == RawType::Json => s,
+        Some(s) if serde_json::from_str::<serde_json::Value>(&vars.apply(&s, &mut vec![])).is_ok() => s,
+        _ => req.body.clone(),
+    }
+}
+
 /// Variables disponibles: globales < colección < entorno (gana la más concreta, como en Postman).
 #[derive(Default, Debug, Clone)]
 pub struct Vars {
@@ -236,7 +251,7 @@ pub fn prepare(req: &Request, auth: &Auth, vars: &Vars) -> Prepared {
                 if !has(&headers, "content-type") {
                     headers.push(("Content-Type".into(), req.raw_type.content_type().into()));
                 }
-                PreparedBody::Text(v(&req.body))
+                PreparedBody::Text(v(&body_without_comments(req, vars)))
             }
             BodyMode::UrlEncoded => {
                 if !has(&headers, "content-type") {

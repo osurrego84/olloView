@@ -4,6 +4,8 @@ use crate::checks;
 
 #[path = "mock_ui.rs"]
 mod mock_ui;
+#[path = "flow_ui.rs"]
+mod flow_ui;
 use crate::codegen;
 use crate::curl;
 use crate::format::{self, BodyFormat};
@@ -93,6 +95,7 @@ enum ViewMode {
 #[derive(PartialEq, Clone, Copy)]
 enum SideTab {
     Collections,
+    Flows,
     History,
 }
 
@@ -146,6 +149,7 @@ enum ConfirmAction {
     /// Cerrar todas las pestañas salvo la indicada (None = todas).
     CloseTabs(Option<Opened>),
     DeleteMockServer(u64),
+    DeleteFlow(u64),
     ClearHistory,
 }
 
@@ -322,6 +326,7 @@ pub struct OlloViewApp {
     perf: Option<PerfState>,
     /// Ventana y servidores de mocks.
     mocks: mock_ui::MockUi,
+    flows: flow_ui::FlowUi,
     /// Última configuración de prueba de rendimiento (se reutiliza al abrir otra).
     perf_config: perf::PerfConfig,
 }
@@ -459,16 +464,51 @@ fn theme_visuals(dark: bool) -> egui::Visuals {
     w.open.bg_stroke = Stroke::new(1.0, if dark { YELLOW } else { INK });
     w.open.fg_stroke = Stroke::new(1.0, text);
     w.open.corner_radius = round;
+    // Sensación de botón físico: al pasar el ratón crece un poco y al presionarlo se hunde
+    // (se achica). La expansión no mueve el diseño: solo cambia lo que se pinta.
+    w.inactive.expansion = 0.0;
+    w.hovered.expansion = 1.0;
+    w.active.expansion = -1.0;
+    w.open.expansion = 0.0;
     v
 }
 
-/// Botón de la acción principal: pastilla amarilla con texto oscuro.
-fn primary_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).strong().color(INK))
-        .fill(YELLOW)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(255))
-        .min_size(egui::vec2(0.0, 28.0))
+/// Botón con color propio (`.fill`) que también se oscurece al presionarlo; los demás
+/// botones lo hacen con los colores del tema.
+struct Pressable<'a> {
+    button: egui::Button<'a>,
+    radius: u8,
+}
+
+impl egui::Widget for Pressable<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let response = ui.add(self.button);
+        if response.is_pointer_button_down_on() && ui.is_enabled() {
+            let r = response.rect.shrink(1.0);
+            ui.painter().rect_filled(r, egui::CornerRadius::same(self.radius), Color32::from_black_alpha(46));
+        } else if response.hovered() && ui.is_enabled() {
+            let r = response.rect.expand(1.0);
+            ui.painter().rect_filled(r, egui::CornerRadius::same(self.radius), Color32::from_white_alpha(18));
+        }
+        response
+    }
+}
+
+/// Envuelve un botón con color propio para que reaccione al presionarlo.
+fn pressable(button: egui::Button<'_>) -> Pressable<'_> {
+    Pressable { button, radius: 12 }
+}
+
+/// Botón de la acción principal: pastilla amarilla con texto oscuro (se hunde al presionarlo).
+fn primary_button(text: impl Into<String>) -> Pressable<'static> {
+    Pressable {
+        button: egui::Button::new(RichText::new(text.into()).strong().color(INK))
+            .fill(YELLOW)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(255))
+            .min_size(egui::vec2(0.0, 28.0)),
+        radius: 255,
+    }
 }
 
 /// Color de acento para texto y trazos: el amarillo no se lee sobre fondo blanco.
@@ -1188,6 +1228,7 @@ impl OlloViewApp {
             perf: None,
             perf_config: Default::default(),
             mocks: Default::default(),
+            flows: Default::default(),
         }
     }
 
@@ -2428,6 +2469,7 @@ impl OlloViewApp {
             ConfirmAction::CloseTab(i) => self.close_tab(i, true),
             ConfirmAction::CloseTabs(keep) => self.close_many(keep, true),
             ConfirmAction::DeleteMockServer(id) => self.delete_mock_server(id),
+            ConfirmAction::DeleteFlow(id) => self.delete_flow(id),
             ConfirmAction::ClearHistory => {
                 self.history.entries.clear();
                 self.close_tabs_where(|o| matches!(o, Opened::History(_)));
@@ -2503,6 +2545,10 @@ impl OlloViewApp {
             let on = self.side_tab == SideTab::Collections;
             let t = tab(ui, "\u{E24A} Colecciones".into(), on);
             ui.selectable_value(&mut self.side_tab, SideTab::Collections, t);
+            let on = self.side_tab == SideTab::Flows;
+            let t = tab(ui, format!("\u{E6EC} Flujos ({})", self.store.flows.len()), on);
+            ui.selectable_value(&mut self.side_tab, SideTab::Flows, t)
+                .on_hover_text("Flujos automatizados: varios requests en orden con variables propias");
             let on = self.side_tab == SideTab::History;
             let t = tab(ui, format!("\u{E1A0} Historial ({})", self.history.entries.len()), on);
             ui.selectable_value(&mut self.side_tab, SideTab::History, t);
@@ -2517,6 +2563,7 @@ impl OlloViewApp {
 
         match self.side_tab {
             SideTab::Collections => self.collections_list(ui, &mut actions),
+            SideTab::Flows => self.flows_list(ui),
             SideTab::History => self.history_list(ui, &mut actions),
         }
 
@@ -3043,7 +3090,7 @@ impl OlloViewApp {
             }
             Tab::Tests => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    changed |= tests_editor(ui, &mut draft.tests, &mut draft.extract);
+                    changed |= tests_editor(ui, &mut draft.tests, &mut draft.extract, false);
                 });
             }
             Tab::Auth => {
@@ -3125,7 +3172,7 @@ impl OlloViewApp {
                                 }
                                 if n > 1
                                     && ui
-                                        .add(egui::Button::new(egui::RichText::new("Mover todos a la bóveda").color(Color32::BLACK).small()).fill(YELLOW))
+                                        .add(pressable(egui::Button::new(egui::RichText::new("Mover todos a la bóveda").color(Color32::BLACK).small()).fill(YELLOW)))
                                         .on_hover_text("Mueve todos estos headers a la bóveda")
                                         .clicked()
                                 {
@@ -4139,10 +4186,12 @@ fn kv_table_vault(
 }
 
 /// Editor de tests (comprobaciones) y de variables a guardar desde la respuesta.
+/// `in_flow`: en un flujo las variables siempre se guardan en las del flujo (sin elegir ámbito).
 fn tests_editor(
     ui: &mut egui::Ui,
     tests: &mut Vec<TestRule>,
     extract: &mut Vec<Extraction>,
+    in_flow: bool,
 ) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
@@ -4244,8 +4293,13 @@ fn tests_editor(
 
     ui.add_space(10.0);
     ui.separator();
-    ui.strong("Guardar en variables");
-    ui.weak("Toma un dato de la respuesta y lo guarda como variable. Ejemplo: el token del login, para usarlo luego como {{token}}.");
+    if in_flow {
+        ui.strong("Guardar en variables del flujo");
+        ui.weak("Toma un dato de la respuesta para los pasos siguientes. Ejemplo: token ← JSON data.token, y luego usa {{token}}.");
+    } else {
+        ui.strong("Guardar en variables");
+        ui.weak("Toma un dato de la respuesta y lo guarda como variable. Ejemplo: el token del login, para usarlo luego como {{token}}.");
+    }
     ui.add_space(4.0);
     let mut remove = None;
     egui::Grid::new("extract-grid")
@@ -4286,16 +4340,20 @@ fn tests_editor(
                             .changed();
                     }
                 });
-                egui::ComboBox::from_id_salt(("extract-scope", i))
-                    .width(120.0)
-                    .selected_text(e.scope.label())
-                    .show_ui(ui, |ui| {
-                        for scope in VarScope::ALL {
-                            changed |= ui
-                                .selectable_value(&mut e.scope, scope, scope.label())
-                                .changed();
-                        }
-                    });
+                if in_flow {
+                    ui.weak("→ flujo");
+                } else {
+                    egui::ComboBox::from_id_salt(("extract-scope", i))
+                        .width(120.0)
+                        .selected_text(e.scope.label())
+                        .show_ui(ui, |ui| {
+                            for scope in VarScope::ALL {
+                                changed |= ui
+                                    .selectable_value(&mut e.scope, scope, scope.label())
+                                    .changed();
+                            }
+                        });
+                }
                 if ui
                     .small_button("\u{E4A6}")
                     .on_hover_text("Quitar")
@@ -4452,6 +4510,7 @@ impl eframe::App for OlloViewApp {
         }
         self.poll_runner();
         self.poll_perf();
+        self.flows_tick();
 
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
@@ -4514,7 +4573,9 @@ impl eframe::App for OlloViewApp {
             .show(ui, |ui| self.sidebar(ui));
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.draft.is_some() {
+            if self.side_tab == SideTab::Flows {
+                self.flow_workspace(ui);
+            } else if self.draft.is_some() {
                 egui::Panel::top("tab-bar").show(ui, |ui| self.tab_bar(ui));
                 let h = ui.available_height();
                 egui::Panel::bottom("response")
@@ -4834,6 +4895,13 @@ impl OlloViewApp {
                     ui.close();
                 }
                 if ui
+                    .radio(self.side_tab == SideTab::Flows, "\u{E6EC} Flujos")
+                    .clicked()
+                {
+                    self.side_tab = SideTab::Flows;
+                    ui.close();
+                }
+                if ui
                     .radio(self.side_tab == SideTab::History, "\u{E1A0} Historial")
                     .clicked()
                 {
@@ -5069,7 +5137,7 @@ impl OlloViewApp {
                     ui.horizontal(|ui| {
                         if running {
                             let btn = egui::Button::new(RichText::new("\u{E46C} Detener").color(Color32::WHITE)).fill(status_color(dark, 500));
-                            if ui.add(btn).clicked() {
+                            if ui.add(pressable(btn)).clicked() {
                                 if let Some(h) = &p.handle {
                                     h.cancel();
                                 }
