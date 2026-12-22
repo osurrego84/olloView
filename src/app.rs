@@ -131,6 +131,7 @@ struct BodyView {
     html: Option<format::HtmlPreview>,
 }
 
+#[derive(Clone, PartialEq)]
 enum NameAction {
     NewCollection,
     RenameCollection(u64),
@@ -290,6 +291,52 @@ enum Action {
     Duplicate(u64, u64),
     SaveHistory(u64),
     DeleteHistory(u64),
+    /// Doble clic en un nombre del árbol: se edita en la misma fila.
+    StartRename(NameAction),
+    /// Fin de la edición en la fila: Some(nombre) para guardar, None para cancelar.
+    FinishRename(Option<String>),
+    /// Arrastrar un request junto a otro: (arrastrado, colección destino, request destino,
+    /// después del destino).
+    DropOnRequest(DragReq, u64, u64, bool),
+    /// Arrastrar un request sobre una carpeta (o una colección, "" = raíz): destino.
+    DropOnFolder(DragReq, u64, String),
+}
+
+/// Request que se está arrastrando en el árbol.
+#[derive(Clone, Copy)]
+struct DragReq {
+    col: u64,
+    req: u64,
+}
+
+/// Id de la memoria de egui con el texto de la edición en la fila.
+fn rename_id() -> egui::Id {
+    egui::Id::unique("olloview-inline-rename")
+}
+
+/// Campo para renombrar en la misma fila del árbol. Enter o clic fuera guarda; Esc cancela.
+fn inline_rename(ui: &mut egui::Ui, current: &str, actions: &mut Vec<Action>) {
+    let id = rename_id();
+    let first = ui.data(|d| d.get_temp::<String>(id).is_none());
+    let mut text = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id, || current.to_string()).clone());
+    let edit_id = id.with("edit");
+    let r = ui.add(TextEdit::singleline(&mut text).id(edit_id).desired_width(ui.available_width().max(80.0)));
+    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    if first {
+        r.request_focus();
+        // Todo el texto seleccionado para escribir el nombre nuevo encima.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+            let n = text.chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            state.store(ui.ctx(), edit_id);
+        }
+    }
+    if r.lost_focus() || (!first && !r.has_focus()) {
+        let cancel = ui.input(|i| i.key_pressed(Key::Escape));
+        let name = text.trim().to_string();
+        actions.push(Action::FinishRename((!cancel && !name.is_empty() && name != current).then_some(name)));
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
 }
 
 pub struct OlloViewApp {
@@ -330,6 +377,8 @@ pub struct OlloViewApp {
     /// Ventana y servidores de mocks.
     mocks: mock_ui::MockUi,
     flows: flow_ui::FlowUi,
+    /// Nombre que se edita en la fila del árbol (doble clic).
+    renaming: Option<NameAction>,
     /// Exportación leída que espera confirmación para reemplazar los datos.
     pending_import: Option<backup::Imported>,
     /// Última configuración de prueba de rendimiento (se reutiliza al abrir otra).
@@ -847,6 +896,19 @@ fn tree_row<R>(
     .inner
 }
 
+/// Una carpeta o colección (folder "") recibe un request arrastrado (de esta u otra colección).
+fn drop_target(label: &egui::Response, col: u64, folder: &str, actions: &mut Vec<Action>) {
+    if label.dnd_hover_payload::<DragReq>().is_some() {
+        {
+            let dark = label.ctx.global_style().visuals.dark_mode;
+            label.ctx.layer_painter(label.layer_id).rect_stroke(label.rect.expand(2.0), 6.0, egui::Stroke::new(2.0, accent_ink(dark)), egui::StrokeKind::Outside);
+        }
+    }
+    if let Some(p) = label.dnd_release_payload::<DragReq>() {
+        actions.push(Action::DropOnFolder(*p, col, folder.to_string()));
+    }
+}
+
 fn collection_menu(ui: &mut egui::Ui, col: &Collection, actions: &mut Vec<Action>) {
     let mut item = |ui: &mut egui::Ui, label: &str, action: Action| {
         if ui.button(label).clicked() {
@@ -1265,6 +1327,7 @@ impl OlloViewApp {
             mocks: Default::default(),
             flows: Default::default(),
             pending_import: None,
+            renaming: None,
         }
     }
 
@@ -2440,6 +2503,14 @@ impl OlloViewApp {
                     self.dialog = Some(self.save_as_dialog(request, open_after));
                 }
             }
+            Action::StartRename(a) => self.renaming = Some(a),
+            Action::FinishRename(name) => {
+                if let (Some(a), Some(name)) = (self.renaming.take(), name) {
+                    self.apply_name(a, name);
+                }
+            }
+            Action::DropOnRequest(p, col, target, after) => self.drop_request(p, col, Some((target, after)), None),
+            Action::DropOnFolder(p, col, folder) => self.drop_request(p, col, None, Some(folder)),
             Action::DeleteHistory(h) => {
                 self.history.remove(h);
                 self.close_tabs_where(|o| o == Opened::History(h));
@@ -2543,6 +2614,70 @@ impl OlloViewApp {
             }
         }
         self.persist();
+    }
+
+    /// Suelta un request arrastrado junto a otro (antes o después; toma su carpeta) o al final
+    /// de una carpeta, en la misma colección o en otra.
+    fn drop_request(&mut self, p: DragReq, to_col: u64, near: Option<(u64, bool)>, folder: Option<String>) {
+        if near.is_some_and(|(t, _)| t == p.req) || self.store.collection(to_col).is_none() {
+            return;
+        }
+        let Some(src) = self.store.collection_mut(p.col) else { return };
+        let Some(from) = src.requests.iter().position(|r| r.id == p.req) else { return };
+        let mut moving = src.requests.remove(from);
+        let old_folder = normalize_folder(&moving.folder);
+        let Some(dst) = self.store.collection_mut(to_col) else { return };
+        let pos = match (near, folder) {
+            (Some((target, after)), _) => match dst.requests.iter().position(|r| r.id == target) {
+                Some(i) => {
+                    moving.folder = dst.requests[i].folder.clone();
+                    if after { i + 1 } else { i }
+                }
+                None => dst.requests.len(),
+            },
+            (None, Some(f)) => {
+                let f = normalize_folder(&f);
+                let last = dst.requests.iter().rposition(|r| normalize_folder(&r.folder) == f);
+                moving.folder = f.clone();
+                last.map_or(dst.requests.len(), |i| i + 1)
+            }
+            (None, None) => from.min(dst.requests.len()),
+        };
+        let name = moving.name.clone();
+        let new_folder = normalize_folder(&moving.folder);
+        let dst_name = dst.name.clone();
+        dst.requests.insert(pos.min(dst.requests.len()), moving);
+
+        if to_col != p.col {
+            // Pestañas, editor e historial siguen al request en su nueva colección.
+            let (old, new) = (Opened::Saved(p.col, p.req), Opened::Saved(to_col, p.req));
+            if self.opened == Some(old) {
+                self.opened = Some(new);
+            }
+            for t in self.tabs.iter_mut().filter(|t| t.opened == old) {
+                t.opened = new;
+            }
+            for e in self.history.entries.iter_mut().filter(|e| e.source == Some((p.col, p.req))) {
+                e.source = Some((to_col, p.req));
+            }
+            self.persist_history();
+        }
+        if new_folder != old_folder || to_col != p.col {
+            if self.opened == Some(Opened::Saved(to_col, p.req)) {
+                if let Some(d) = self.draft.as_mut() {
+                    d.folder = new_folder.clone();
+                }
+            }
+            for t in self.tabs.iter_mut().filter(|t| t.opened == Opened::Saved(to_col, p.req)) {
+                t.draft.folder = new_folder.clone();
+            }
+        }
+        self.persist();
+        self.status = if to_col != p.col {
+            format!("«{name}» movido a la colección «{dst_name}»")
+        } else {
+            format!("«{name}» movido")
+        };
     }
 
     fn move_request(&mut self, col: u64, req: u64, folder: String) {
@@ -2797,10 +2932,16 @@ impl OlloViewApp {
                         state.set_open(true);
                     }
                     let mut label = None;
+                    let mut inline = vec![];
+                    let renaming = self.renaming == Some(NameAction::RenameCollection(col.id));
                     let mut header = state.show_header(ui, |ui| {
                         label = Some(tree_row(
                             ui,
                             |ui| {
+                                if renaming {
+                                    inline_rename(ui, &col.name, &mut inline);
+                                    return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                                }
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(format!("\u{E24A} {}", col.name)).strong(),
@@ -2808,15 +2949,20 @@ impl OlloViewApp {
                                     .truncate()
                                     .sense(egui::Sense::click()),
                                 )
+                                .on_hover_text("Doble clic para renombrar")
                             },
                             |ui| collection_menu(ui, col, actions),
                         ));
                     });
+                    actions.append(&mut inline);
                     let label = label.unwrap();
                     label.context_menu(|ui| collection_menu(ui, col, actions));
-                    if label.clicked() {
+                    if label.double_clicked() {
+                        actions.push(Action::StartRename(NameAction::RenameCollection(col.id)));
+                    } else if label.clicked() {
                         header.toggle();
                     }
+                    drop_target(&label, col.id, "", actions);
                     header.body(|ui| {
                         self.folder_tree(
                             ui,
@@ -2871,25 +3017,35 @@ impl OlloViewApp {
                 state.set_open(true);
             }
             let mut label = None;
+            let mut inline = vec![];
+            let renaming = self.renaming == Some(NameAction::RenameFolder(col.id, sub.clone()));
             let mut header = state.show_header(ui, |ui| {
                 label = Some(tree_row(
                     ui,
                     |ui| {
+                        if renaming {
+                            inline_rename(ui, folder_name(sub), &mut inline);
+                            return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                        }
                         ui.add(
                             egui::Label::new(format!("\u{E256} {}", folder_name(sub)))
                                 .truncate()
                                 .sense(egui::Sense::click()),
                         )
-                        .on_hover_text(format!("{count} request(s)"))
+                        .on_hover_text(format!("{count} request(s) · doble clic para renombrar"))
                     },
                     |ui| folder_menu(ui, col, sub, count, actions),
                 ));
             });
+            actions.append(&mut inline);
             let label = label.unwrap();
             label.context_menu(|ui| folder_menu(ui, col, sub, count, actions));
-            if label.clicked() {
+            if label.double_clicked() {
+                actions.push(Action::StartRename(NameAction::RenameFolder(col.id, sub.clone())));
+            } else if label.clicked() {
                 header.toggle();
             }
+            drop_target(&label, col.id, sub, actions);
             header.body(|ui| {
                 self.folder_tree(ui, col, sub, all, visible, show_empty, actions);
                 if count == 0 {
@@ -2908,32 +3064,70 @@ impl OlloViewApp {
                 .tabs
                 .iter()
                 .any(|t| t.opened == Opened::Saved(col.id, req.id));
+            let renaming = self.renaming == Some(NameAction::RenameRequest(col.id, req.id));
+            let mut inline = vec![];
             let r = ui
                 .horizontal(|ui| {
                     tree_row(
                         ui,
                         |ui| {
                             method_label(ui, &req.method);
+                            if renaming {
+                                inline_rename(ui, &req.name, &mut inline);
+                                return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                            }
                             let text = if open_tab && !selected {
                                 RichText::new(&req.name).italics()
                             } else {
                                 RichText::new(&req.name)
                             };
-                            let r = ui.add(egui::Button::selectable(selected, text).truncate());
-                            if req.url.is_empty() {
-                                r
-                            } else {
-                                r.on_hover_text(&req.url)
-                            }
+                            // Clic: abrir · doble clic: renombrar · clic sostenido: arrastrar.
+                            let r = ui
+                                .add(egui::Button::selectable(selected, text).truncate())
+                                .interact(egui::Sense::click_and_drag());
+                            let hint = if req.url.is_empty() { String::new() } else { format!("{}\n", req.url) };
+                            r.on_hover_text(format!("{hint}Doble clic para renombrar · mantén pulsado y arrastra para moverlo"))
                         },
                         |ui| request_menu(ui, col, req, actions),
                     )
                 })
                 .inner;
-            if r.clicked() {
+            actions.append(&mut inline);
+            if renaming {
+                continue;
+            }
+            if r.double_clicked() {
+                actions.push(Action::StartRename(NameAction::RenameRequest(col.id, req.id)));
+            } else if r.clicked() {
                 actions.push(Action::Open(Opened::Saved(col.id, req.id)));
             }
             r.context_menu(|ui| request_menu(ui, col, req, actions));
+            // Arrastrar para reordenar.
+            r.dnd_set_drag_payload(DragReq { col: col.id, req: req.id });
+            if r.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag-req")));
+                    let g = painter.layout_no_wrap(format!("{}  {}", req.method, req.name), TextStyle::Body.resolve(ui.style()), ui.visuals().strong_text_color());
+                    let rect = egui::Rect::from_min_size(pos + egui::vec2(14.0, 4.0), g.size()).expand2(egui::vec2(8.0, 4.0));
+                    painter.rect(rect, 8.0, ui.visuals().window_fill, ui.visuals().window_stroke, egui::StrokeKind::Outside);
+                    painter.galley(rect.min + egui::vec2(8.0, 4.0), g, ui.visuals().strong_text_color());
+                }
+            }
+            if let Some(p) = r.dnd_hover_payload::<DragReq>() {
+                if p.req != req.id {
+                    let after = ui.ctx().pointer_interact_pos().is_some_and(|pos| pos.y > r.rect.center().y);
+                    let y = if after { r.rect.bottom() + 1.0 } else { r.rect.top() - 1.0 };
+                    let x = ui.max_rect().x_range();
+                    ui.painter().hline(x, y, egui::Stroke::new(2.5, accent_ink(ui.visuals().dark_mode)));
+                }
+            }
+            if let Some(p) = r.dnd_release_payload::<DragReq>() {
+                if p.req != req.id {
+                    let after = ui.ctx().pointer_interact_pos().is_some_and(|pos| pos.y > r.rect.center().y);
+                    actions.push(Action::DropOnRequest(*p, col.id, req.id, after));
+                }
+            }
         }
     }
 

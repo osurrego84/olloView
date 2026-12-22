@@ -1,6 +1,6 @@
 [package]
 name = "olloview"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 description = "olloView: cliente de APIs (colecciones, requests, scripts, pruebas de rendimiento, importar cURL y Postman)"
 

@@ -40,6 +40,8 @@ Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias
   - **Paso «Navegador»**: arma un enlace con los datos de los pasos anteriores (p. ej. `https://portal.com/entrar?token={{token}}`) y, al ejecutar, muestra un botón para abrirlo en el navegador elegido (Chrome, Edge, Brave, Firefox, Opera, Vivaldi o el predeterminado). Nunca se abre solo.
   - **Carpetas**: los flujos se agrupan en carpetas en la barra lateral (campo «Carpeta» del flujo o clic derecho → Mover a carpeta).
   - **Ejecución en vista isométrica**: un bloque por paso sobre un camino en zigzag (amarillo mientras corre, verde si va bien, rojo si falla, gris si no se ejecutó); al pulsar un bloque o su chip se ve su respuesta (body, headers, tests, variables guardadas y consola). Opción «Detener si un paso falla» y espera entre pasos.
+- **Doble clic para renombrar** requests, carpetas y colecciones en el árbol (Enter guarda, Esc cancela).
+- **Arrastrar para mover** (clic sostenido): reordena un request, pásalo a otra carpeta o a otra colección; una línea amarilla marca dónde quedará.
 - **Guardar todo** con Ctrl+S: guarda todas las pestañas con cambios y los flujos.
 - **Exportar / importar todo olloView** (menú Archivo): ajustes, colecciones, entornos, globales, flujos, mocks y paquetes en un archivo (sin historial ni secretos de la bóveda) para llevarlo a otro equipo o versión. Al importar se guarda una copia de seguridad y lo que no encaje con la versión se repara y queda por defecto.
 - **Comentarios `//` en los body**: en JSON (y en Text cuando el resultado es JSON) lo que va después de `//` es un comentario: se ve en verde y no se envía; las comas que quedan colgando se quitan.
