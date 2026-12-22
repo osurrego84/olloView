@@ -13,6 +13,7 @@ use crate::prepare::{Prepared, PreparedBody};
 use aes_gcm::aead::{Aead, AeadCore, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -108,6 +109,115 @@ pub fn decrypt(enc: &str) -> Result<String, String> {
             "No se pudo descifrar (la clave de la bóveda es de otro usuario o equipo).".to_string()
         })?;
     String::from_utf8(plain).map_err(|_| "Secreto dañado.".to_string())
+}
+
+// ---------- Contraseña para exportar ----------
+//
+// Para llevar la bóveda a otro equipo no sirve la clave local (DPAPI): el archivo se cifra con una
+// clave derivada de una contraseña con Argon2id, que hace lento y caro probar contraseñas.
+
+const EXPORT_AAD: &[u8] = b"olloView-export-boveda-v1";
+pub const MIN_PASSWORD: usize = 8;
+
+/// Texto cifrado con una contraseña, con lo necesario para volver a derivar la clave.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Sealed {
+    kdf: String,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    salt: String,
+    /// base64(nonce + texto cifrado con su etiqueta).
+    data: String,
+}
+
+impl Sealed {
+    fn cipher(&self, password: &str) -> Result<Aes256Gcm, String> {
+        let bad = || "El bloque de la bóveda está dañado o es de una versión más nueva de olloView.".to_string();
+        // Límites: un archivo manipulado no debe poder agotar la memoria ni colgar la app.
+        if self.kdf != "argon2id" || self.memory_kib > 256 * 1024 || self.iterations > 10 || self.parallelism > 4 {
+            return Err(bad());
+        }
+        let salt = b64().decode(&self.salt).map_err(|_| bad())?;
+        let params = argon2::Params::new(self.memory_kib, self.iterations, self.parallelism, Some(32)).map_err(|_| bad())?;
+        let mut key = [0u8; 32];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password_into(password.as_bytes(), &salt, &mut key)
+            .map_err(|_| bad())?;
+        Ok(Aes256Gcm::new(&key.into()))
+    }
+
+    pub fn open(&self, password: &str) -> Result<String, String> {
+        let cipher = self.cipher(password)?;
+        let data = b64().decode(&self.data).unwrap_or_default();
+        if data.len() < 12 + 16 {
+            return Err("El bloque de la bóveda está dañado.".into());
+        }
+        let (nonce, ct) = data.split_at(12);
+        let plain = cipher
+            .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: EXPORT_AAD })
+            .map_err(|_| "La contraseña no es correcta.".to_string())?;
+        String::from_utf8(plain).map_err(|_| "El bloque de la bóveda está dañado.".to_string())
+    }
+}
+
+/// Cifra `plain` con una contraseña (sal y nonce nuevos cada vez).
+pub fn seal(plain: &str, password: &str) -> Result<Sealed, String> {
+    let salt: [u8; 32] = Aes256Gcm::generate_key(&mut OsRng).into();
+    let mut sealed = Sealed {
+        kdf: "argon2id".into(),
+        memory_kib: 64 * 1024,
+        iterations: 3,
+        parallelism: 1,
+        salt: b64().encode(&salt[..16]),
+        data: String::new(),
+    };
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let ct = sealed
+        .cipher(password)?
+        .encrypt(&nonce, Payload { msg: plain.as_bytes(), aad: EXPORT_AAD })
+        .map_err(|_| "No se pudo cifrar la bóveda.".to_string())?;
+    let mut out = nonce.to_vec();
+    out.extend(ct);
+    sealed.data = b64().encode(out);
+    Ok(sealed)
+}
+
+/// Lo que se guarda para comprobar la contraseña. Nunca la contraseña, y va cifrado además con la
+/// clave de este equipo para que no se pueda adivinar a partir del archivo de datos.
+pub fn password_check_value(password: &str) -> Result<String, String> {
+    let sealed = seal("olloView", password)?;
+    encrypt(&serde_json::to_string(&sealed).map_err(|e| e.to_string())?)
+}
+
+pub fn check_password(stored: &str, password: &str) -> Result<(), String> {
+    let sealed: Sealed = serde_json::from_str(&decrypt(stored)?).map_err(|_| "La contraseña guardada está dañada.".to_string())?;
+    sealed.open(password).map(|_| ())
+}
+
+/// Valida y configura una contraseña nueva. Si ya había una y la bóveda tiene secretos, exige la
+/// actual: si no, cualquiera con la app abierta podría cambiarla y llevarse los valores.
+/// Devuelve lo que hay que guardar ("" si no había contraseña y no se escribió ninguna).
+pub fn change_password(stored: &str, has_secrets: bool, current: &str, new: &str, repeat: &str) -> Result<String, String> {
+    if stored.is_empty() && new.is_empty() && repeat.is_empty() {
+        return Ok(String::new());
+    }
+    if new.chars().count() < MIN_PASSWORD {
+        return Err(format!("La contraseña para exportar debe tener al menos {MIN_PASSWORD} caracteres."));
+    }
+    if new != repeat {
+        return Err("Las dos contraseñas no coinciden.".into());
+    }
+    remove_password(stored, has_secrets, current)?;
+    password_check_value(new)
+}
+
+/// Comprueba que se puede quitar (o reemplazar) la contraseña configurada.
+pub fn remove_password(stored: &str, has_secrets: bool, current: &str) -> Result<(), String> {
+    if stored.is_empty() || !has_secrets {
+        return Ok(());
+    }
+    check_password(stored, current).map_err(|e| format!("Contraseña actual: {e}"))
 }
 
 #[cfg(windows)]
@@ -457,6 +567,30 @@ mod tests {
         let mut raw = b64().decode(&a[3..]).unwrap();
         raw[20] ^= 1;
         assert!(decrypt(&format!("v1:{}", b64().encode(raw))).is_err());
+    }
+
+    #[test]
+    fn contrasena_para_exportar() {
+        init_for_tests();
+        let a = seal("hola ñ", "clave-larga").unwrap();
+        assert_ne!(a, seal("hola ñ", "clave-larga").unwrap(), "sal y nonce nuevos");
+        assert_eq!(a.open("clave-larga").unwrap(), "hola ñ");
+        assert!(a.open("clave-largA").unwrap_err().contains("no es correcta"));
+        // Parámetros abusivos de un archivo manipulado: se rechazan sin intentar derivar.
+        assert!(Sealed { memory_kib: u32::MAX, ..a.clone() }.open("clave-larga").is_err());
+        assert!(Sealed { data: "AAAA".into(), ..a }.open("clave-larga").is_err());
+
+        assert_eq!(change_password("", true, "", "", "").unwrap(), "");
+        assert!(change_password("", true, "", "corta", "corta").is_err());
+        assert!(change_password("", true, "", "clave-larga", "otra-clave").is_err());
+        let stored = change_password("", true, "", "clave-larga", "clave-larga").unwrap();
+        assert!(!stored.contains("clave-larga") && !stored.contains("argon2"));
+        assert!(check_password(&stored, "clave-larga").is_ok() && check_password(&stored, "nope").is_err());
+        // Cambiarla o quitarla pide la actual, salvo que la bóveda esté vacía.
+        assert!(change_password(&stored, true, "mal", "nueva-clave", "nueva-clave").is_err());
+        assert!(change_password(&stored, true, "clave-larga", "nueva-clave", "nueva-clave").is_ok());
+        assert!(remove_password(&stored, true, "").is_err());
+        assert!(remove_password(&stored, false, "").is_ok());
     }
 
     #[cfg(windows)]

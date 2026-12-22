@@ -785,6 +785,9 @@ pub struct Store {
     /// Bóveda de secretos (valores cifrados).
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Comprobante cifrado de la contraseña con la que se exporta la bóveda ("" = sin configurar).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vault_password: String,
     /// Servidores de mocks.
     #[serde(default)]
     pub mocks: Vec<MockServer>,

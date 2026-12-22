@@ -9,7 +9,7 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 - **Fuentes por defecto de egui** (`epaint_default_fonts`): Ubuntu Light (Ubuntu Font Licence 1.0), Noto Emoji y emoji-icon-font (SIL Open Font License 1.1).
 - Herramientas externas que olloView puede abrir si ya están en el equipo (no se incluyen ni se descargan): OpenSSH de Windows, `cloudflared` y los navegadores instalados (Chrome, Edge, Brave, Firefox, Opera, Vivaldi) para abrir los enlaces de los flujos.
 
-## Paquetes de Rust (314)
+## Paquetes de Rust (318)
 
 | Paquete | Versión | Licencia | Repositorio |
 |---|---|---|---|
@@ -26,6 +26,7 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 | alloc-stdlib | 0.2.4 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | https://github.com/1Password/arboard |
+| argon2 | 0.6.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes |
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
 | ascii | 1.1.0 | Apache-2.0 OR MIT | https://github.com/tomprogrammer/rust-ascii |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 | https://github.com/ash-rs/ash |
@@ -35,6 +36,7 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 | bit-set | 0.10.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-set |
 | bit-vec | 0.9.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
+| blake2 | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | block-buffer | 0.12.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor |
 | bstr | 1.14.0 | MIT OR Apache-2.0 | https://github.com/BurntSushi/bstr |
@@ -176,9 +178,11 @@ olloView usa el siguiente software de terceros. Todos tienen licencias permisiva
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | parlance | 0.1.2 | Apache-2.0 OR MIT | https://github.com/linebender/parley |
+| password-hash | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | peniko | 0.6.1 | Apache-2.0 OR MIT | https://github.com/linebender/peniko |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
+| phc | 0.6.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | phf | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
 | phf_generator | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |
 | phf_macros | 0.11.3 | MIT | https://github.com/rust-phf/rust-phf |

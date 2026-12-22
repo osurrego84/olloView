@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 aes-gcm = "0.10"
+# Clave a partir de la contraseña al exportar la bóveda (Argon2id).
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
@@ -34,6 +36,13 @@ tiny_http = "0.12"
 ttf-parser = "0.19"
 # TLS nativo de Windows (SChannel): sin OpenSSL ni dependencias de compilación extra.
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "gzip", "brotli"] }
+
+# Sin optimizar, Argon2 tarda varios segundos por contraseña.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

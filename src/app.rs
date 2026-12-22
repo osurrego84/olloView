@@ -223,6 +223,42 @@ struct VaultState {
     rows: Vec<VaultRow>,
     sel: Option<usize>,
     error: String,
+    /// Comprobante de la contraseña para exportar ("" = sin configurar).
+    password: String,
+    edit: PasswordEdit,
+    current: String,
+    new: String,
+    repeat: String,
+}
+
+/// Qué se hace con la contraseña para exportar al guardar la bóveda.
+#[derive(PartialEq, Clone, Copy)]
+enum PasswordEdit {
+    Keep,
+    Change,
+    Remove,
+}
+
+impl VaultState {
+    /// Comprobante que queda guardado según lo escrito en el formulario.
+    fn password_to_save(&self) -> Result<String, String> {
+        let has_secrets = self.rows.iter().any(|r| !r.encrypted.is_empty());
+        match self.edit {
+            PasswordEdit::Keep => Ok(self.password.clone()),
+            PasswordEdit::Change => vault::change_password(&self.password, has_secrets, &self.current, &self.new, &self.repeat),
+            PasswordEdit::Remove => vault::remove_password(&self.password, has_secrets, &self.current).map(|()| String::new()),
+        }
+    }
+}
+
+/// Contraseña que se pide al exportar o importar la bóveda.
+#[derive(Default)]
+struct VaultPrompt {
+    message: String,
+    password: String,
+    error: String,
+    /// Seguir sin la bóveda.
+    skip: bool,
 }
 
 struct VaultRow {
@@ -281,6 +317,10 @@ enum Dialog {
     Packages(PkgState),
     About,
     Vault(VaultState),
+    /// Exportar todo: pide la contraseña de la bóveda.
+    ExportVault(VaultPrompt),
+    /// Importar todo (en `pending_import`): pide la contraseña de la bóveda del archivo.
+    ImportVault(VaultPrompt),
 }
 
 enum Action {
@@ -1501,7 +1541,20 @@ impl OlloViewApp {
         };
     }
 
+    /// Exportar todo: si la bóveda tiene secretos y contraseña, la pide antes.
     fn export_all(&mut self) {
+        if self.store.secrets.is_empty() || self.store.vault_password.is_empty() {
+            self.export_all_to_file(None);
+            return;
+        }
+        self.dialog = Some(Dialog::ExportVault(VaultPrompt {
+            message: format!("La exportación incluirá los {} secreto(s) de la bóveda, cifrados con la contraseña que configuraste. Escríbela para continuar.", self.store.secrets.len()),
+            ..Default::default()
+        }));
+    }
+
+    /// Con `password` (ya comprobada) la exportación incluye la bóveda.
+    fn export_all_to_file(&mut self, password: Option<&str>) {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M").to_string();
         let Some(path) = rfd::FileDialog::new()
             .set_title("Exportar todo olloView")
@@ -1511,13 +1564,22 @@ impl OlloViewApp {
         else {
             return;
         };
-        let text = backup::export(&self.store, &backup::ExportSettings { dark: self.dark });
-        match std::fs::write(&path, text) {
+        let written = backup::export(&self.store, &backup::ExportSettings { dark: self.dark }, password).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string()));
+        match written {
             Ok(()) => {
-                let secrets = if self.store.secrets.is_empty() { String::new() } else { format!(" Los {} secretos de la bóveda no se exportan (solo sirven en este equipo).", self.store.secrets.len()) };
+                let n = self.store.secrets.len();
+                let secrets = if n == 0 {
+                    String::new()
+                } else if password.is_some() {
+                    format!(" Incluye {n} secreto(s) de la bóveda cifrados: necesitarás la contraseña para importarlos.")
+                } else if self.store.vault_password.is_empty() {
+                    format!(" No incluye los {n} secreto(s) de la bóveda: para llevarlos, configura una contraseña en Herramientas → Bóveda de secretos.")
+                } else {
+                    format!(" No incluye los {n} secreto(s) de la bóveda.")
+                };
                 self.notify(true, "Exportación lista", format!("Se guardó en {}. Puede contener tokens o contraseñas de tus entornos: guárdala en un lugar seguro.{secrets}", path.display()));
             }
-            Err(e) => self.notify(false, "No se pudo exportar", e.to_string()),
+            Err(e) => self.notify(false, "No se pudo exportar", e),
         }
     }
 
@@ -1547,9 +1609,15 @@ impl OlloViewApp {
                 if !imp.repairs.is_empty() {
                     message.push_str(&format!(" Se repararon {} dato(s) que no encajaban con esta versión (quedan por defecto).", imp.repairs.len()));
                 }
-                message.push_str(" El historial y los secretos de la bóveda de este equipo se conservan, y antes se guarda una copia de seguridad de tus datos actuales. ¿Continuar?");
+                message.push_str(" El historial y los secretos de la bóveda de este equipo se conservan, y antes se guarda una copia de seguridad de tus datos actuales.");
+                self.dialog = Some(if imp.vault.is_some() {
+                    message.push_str("\n\nEl archivo trae una bóveda cifrada: escribe la contraseña con la que se exportó. Sus secretos se suman a los tuyos; si uno tiene el mismo nombre, queda el del archivo.");
+                    Dialog::ImportVault(VaultPrompt { message, ..Default::default() })
+                } else {
+                    message.push_str(" ¿Continuar?");
+                    Dialog::Confirm { message, action: ConfirmAction::ImportAll }
+                });
                 self.pending_import = Some(imp);
-                self.dialog = Some(Dialog::Confirm { message, action: ConfirmAction::ImportAll });
             }
             Err(e) => self.notify(false, "No se pudo importar", e),
         }
@@ -1563,9 +1631,23 @@ impl OlloViewApp {
             self.notify(false, "No se importó", format!("No se pudo guardar la copia de seguridad: {e}"));
             return;
         }
-        let secrets = std::mem::take(&mut self.store.secrets);
+        let mut secrets = std::mem::take(&mut self.store.secrets);
+        let mut vault_password = std::mem::take(&mut self.store.vault_password);
+        let mut vault_detail = String::new();
+        if let Some(unlocked) = imp.unlocked {
+            // Equipo sin contraseña: queda la del archivo, así la bóveda se puede volver a exportar.
+            if vault_password.is_empty() {
+                vault_password = unlocked.password.clone();
+                vault_detail = " La contraseña del archivo queda como contraseña de tu bóveda.".into();
+            }
+            let (added, replaced) = backup::merge_secrets(&mut secrets, unlocked);
+            vault_detail = format!(" Bóveda: {added} secreto(s) añadidos y {replaced} reemplazados.{vault_detail}");
+        } else if imp.vault.is_some() {
+            vault_detail = " La bóveda del archivo no se importó.".into();
+        }
         self.store = imp.store;
         self.store.secrets = secrets;
+        self.store.vault_password = vault_password;
         self.store.fix_ids();
         if let Some(env) = self.store.active_env {
             if !self.store.environments.iter().any(|e| e.id == env) {
@@ -1587,6 +1669,7 @@ impl OlloViewApp {
         if imp.dropped_secrets > 0 {
             detail.push_str(&format!(" {} secreto(s) del archivo no se importaron (son de otro equipo).", imp.dropped_secrets));
         }
+        detail.push_str(&vault_detail);
         self.notify(true, "Datos importados", detail);
     }
 
@@ -4163,6 +4246,8 @@ impl OlloViewApp {
                         }
                     });
                 }));
+                ui.separator();
+                vault_password_form(ui, st);
                 if !st.error.is_empty() {
                     ui.colored_label(ERROR_RED, &st.error);
                 }
@@ -4174,13 +4259,28 @@ impl OlloViewApp {
                         if names.windows(2).any(|w| w[0] == w[1]) {
                             st.error = "Hay dos secretos con el mismo nombre.".into();
                         } else {
-                            accepted = true;
+                            match st.password_to_save() {
+                                Ok(p) => {
+                                    st.password = p;
+                                    accepted = true;
+                                }
+                                Err(e) => st.error = e,
+                            }
                         }
                     }
                     if ui.button("Cancelar").clicked() {
                         closed = true;
                     }
                 });
+            }
+            Dialog::ExportVault(st) => {
+                let check = |pw: &str| vault::check_password(&self.store.vault_password, pw);
+                vault_prompt(ui, "\u{E2FA} Exportar con la bóveda", "Exportar", "Exportar sin la bóveda", st, check, &mut accepted, &mut closed);
+            }
+            Dialog::ImportVault(st) => {
+                let pending = &mut self.pending_import;
+                let unlock = |pw: &str| pending.as_mut().map_or(Ok(()), |imp| imp.unlock(pw));
+                vault_prompt(ui, "\u{E2FA} Importar con la bóveda", "Importar", "Importar sin la bóveda", st, unlock, &mut accepted, &mut closed);
             }
             Dialog::About => {
                 ui.set_width(dialog_w(ui, 420.0));
@@ -4390,6 +4490,8 @@ impl OlloViewApp {
                     self.notify(true, "Colección guardada", "Variables, autenticación y scripts actualizados.");
                 }
                 Dialog::Code(_) | Dialog::About => {}
+                Dialog::ExportVault(st) => self.export_all_to_file((!st.skip).then_some(st.password.as_str())),
+                Dialog::ImportVault(_) => self.apply_import(ctx),
                 Dialog::Vault(st) => {
                     let mut secrets = vec![];
                     let mut errors = vec![];
@@ -4430,6 +4532,7 @@ impl OlloViewApp {
                         });
                     }
                     self.store.secrets = secrets;
+                    self.store.vault_password = st.password;
                     self.persist();
                     if errors.is_empty() {
                         let n = self.store.secrets.len();
@@ -5158,6 +5261,11 @@ impl OlloViewApp {
             rows,
             sel,
             error: String::new(),
+            password: self.store.vault_password.clone(),
+            edit: if self.store.vault_password.is_empty() { PasswordEdit::Change } else { PasswordEdit::Keep },
+            current: String::new(),
+            new: String::new(),
+            repeat: String::new(),
         })
     }
 
@@ -5258,7 +5366,7 @@ impl OlloViewApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("\u{EAF0} Exportar todo olloView…").on_hover_text("Ajustes, colecciones, entornos, globales, flujos, mocks y paquetes (sin historial ni secretos de la bóveda)").clicked() {
+                if ui.button("\u{EAF0} Exportar todo olloView…").on_hover_text("Ajustes, colecciones, entornos, globales, flujos, mocks y paquetes, sin historial. La bóveda se incluye, cifrada, si le configuraste una contraseña").clicked() {
                     export_all = true;
                     ui.close();
                 }
@@ -6656,6 +6764,103 @@ fn credential_badge(ui: &mut egui::Ui, l: &vault::Loaded) {
             .response
             .on_hover_text(tip);
     }
+}
+
+/// Contraseña para exportar, al pie de la ventana de la bóveda.
+fn vault_password_form(ui: &mut egui::Ui, st: &mut VaultState) {
+    let configured = !st.password.is_empty();
+    let dark = ui.visuals().dark_mode;
+    let field = |ui: &mut egui::Ui, text: &mut String, hint: &str| {
+        ui.add(TextEdit::singleline(text).password(true).hint_text(hint).desired_width(170.0));
+    };
+    ui.horizontal(|ui| {
+        ui.strong("Contraseña para exportar");
+        if !configured {
+            ui.weak("(opcional)");
+        }
+        match st.edit {
+            PasswordEdit::Keep => {
+                ui.colored_label(status_color(dark, 200), "\u{E184} Configurada");
+                if ui.small_button("Cambiar").clicked() {
+                    st.edit = PasswordEdit::Change;
+                }
+                if ui.small_button("Quitar").clicked() {
+                    st.edit = PasswordEdit::Remove;
+                }
+            }
+            edit => {
+                if configured {
+                    field(ui, &mut st.current, "Actual");
+                }
+                if edit == PasswordEdit::Change {
+                    field(ui, &mut st.new, "Nueva");
+                    field(ui, &mut st.repeat, "Repítela");
+                } else {
+                    ui.weak("Se quitará al guardar.");
+                }
+            }
+        }
+    });
+    if configured && st.edit != PasswordEdit::Keep && ui.small_button("Dejar la contraseña como está").clicked() {
+        st.edit = PasswordEdit::Keep;
+        for s in [&mut st.current, &mut st.new, &mut st.repeat] {
+            s.clear();
+        }
+        st.error.clear();
+    }
+    form_help(
+        ui,
+        "Con ella, «Exportar todo olloView» incluye la bóveda cifrada; se pide al exportar y al importar. Si la olvidas no se puede recuperar.",
+        ui.visuals().weak_text_color(),
+    );
+}
+
+/// Pide la contraseña de la bóveda. Solo acepta si `check` la da por buena, o si se elige seguir
+/// sin la bóveda.
+#[allow(clippy::too_many_arguments)]
+fn vault_prompt(
+    ui: &mut egui::Ui,
+    title: &str,
+    ok: &str,
+    skip: &str,
+    st: &mut VaultPrompt,
+    check: impl FnOnce(&str) -> Result<(), String>,
+    accepted: &mut bool,
+    closed: &mut bool,
+) {
+    ui.set_width(dialog_w(ui, 460.0));
+    ui.heading(title);
+    ui.add_space(4.0);
+    ui.label(st.message.as_str());
+    ui.add_space(8.0);
+    let r = ui.add(TextEdit::singleline(&mut st.password).password(true).hint_text("Contraseña de la bóveda").desired_width(f32::INFINITY));
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if r.changed() {
+        st.error.clear();
+    }
+    if enter || ui.memory(|m| m.focused().is_none()) {
+        r.request_focus();
+    }
+    if !st.error.is_empty() {
+        ui.colored_label(status_color(ui.visuals().dark_mode, 500), &st.error);
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let ready = !st.password.is_empty();
+        if ui.add_enabled(ready, primary_button(ok)).clicked() || (enter && ready) {
+            match check(&st.password) {
+                Ok(()) => *accepted = true,
+                Err(e) => st.error = e,
+            }
+        }
+        if ui.button(skip).clicked() {
+            st.skip = true;
+            *accepted = true;
+        }
+        if ui.button("Cancelar").clicked() {
+            *closed = true;
+        }
+    });
 }
 
 /// Etiqueta de un campo de formulario (encima del campo).
