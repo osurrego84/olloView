@@ -10,6 +10,7 @@ mod flow_ui;
 use crate::codegen;
 use crate::curl;
 use crate::format::{self, BodyFormat};
+use crate::headers_json::HeadersJson;
 use crate::history::{self, History};
 use crate::http::{self, HttpResponse};
 use crate::model::*;
@@ -101,7 +102,7 @@ enum SideTab {
 }
 
 /// Qué hay abierto en el editor: un request de una colección o una entrada del historial.
-#[derive(PartialEq, Clone, Copy, Debug)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 enum Opened {
     Saved(u64, u64),
     History(u64),
@@ -350,6 +351,10 @@ pub struct OlloViewApp {
     filter: String,
     side_tab: SideTab,
     tab: Tab,
+    /// Headers del request como JSON en vez de tabla.
+    headers_as_json: bool,
+    /// Texto JSON de los headers de cada pestaña abierta.
+    headers_json: std::collections::HashMap<Opened, HeadersJson>,
     dialog: Option<Dialog>,
     status: String,
     /// Mensaje flotante de confirmación o error (p. ej. «Bóveda guardada»).
@@ -1302,6 +1307,8 @@ impl OlloViewApp {
             filter: String::new(),
             side_tab: SideTab::Collections,
             tab: Tab::Params,
+            headers_as_json: false,
+            headers_json: Default::default(),
             dialog: None,
             toast: None,
             status: match vault_error {
@@ -2248,6 +2255,7 @@ impl OlloViewApp {
 
     fn clear_editor(&mut self) {
         self.tabs.clear();
+        self.headers_json.clear();
         self.active = 0;
         self.opened = None;
         self.draft = None;
@@ -3464,10 +3472,19 @@ impl OlloViewApp {
                 );
             }
             Tab::Headers => {
+                self.headers_json.retain(|o, _| self.tabs.iter().any(|t| t.opened == *o));
+                let json = self.headers_json.entry(opened).or_default();
+                json.sync(&draft.headers);
+                // Con el JSON a medio escribir no se cambian headers por fuera: se perdería el texto.
+                let json_error = json.error.clone().filter(|_| self.headers_as_json);
                 // Credenciales de la bóveda: cada request elige cuáles lleva.
                 ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.headers_as_json, false, "Tabla");
+                    ui.selectable_value(&mut self.headers_as_json, true, "JSON")
+                        .on_hover_text("Edita los headers como JSON: los cambios se aplican al escribir. Una línea con // queda desactivada (no se envía).");
+                    ui.separator();
                     let empty = self.store.secrets.is_empty();
-                    ui.add_enabled_ui(!empty, |ui| {
+                    ui.add_enabled_ui(!empty && json_error.is_none(), |ui| {
                         ui.menu_button("\u{E2FA} Añadir de la bóveda", |ui| {
                             for s in &self.store.secrets {
                                 let key = if vault::valid_header_name(&s.header) { s.header.trim().to_string() } else { s.name.clone() };
@@ -3484,8 +3501,17 @@ impl OlloViewApp {
                         })
                         .response
                         .on_hover_text("Añade un header con una credencial cifrada; viaja descifrada al enviar")
-                        .on_disabled_hover_text("La bóveda está vacía: crea secretos en Herramientas → Bóveda de secretos");
+                        .on_disabled_hover_text(if empty {
+                            "La bóveda está vacía: crea secretos en Herramientas → Bóveda de secretos"
+                        } else {
+                            "Corrige primero el JSON de los headers"
+                        });
                     });
+                    if let Some(e) = &json_error {
+                        let red = status_color(ui.visuals().dark_mode, 500);
+                        ui.add(egui::Label::new(RichText::new(format!("\u{E4E0} Sin aplicar · {e}")).color(red)).truncate())
+                            .on_hover_text(format!("{e}\n\nMientras no se corrija, el request conserva los últimos headers válidos."));
+                    }
                 });
                 // Headers con datos privados escritos a la vista: una sola tarjeta encima de la tabla,
                 // con un botón por header, en vez de una línea suelta por cada uno.
@@ -3498,6 +3524,7 @@ impl OlloViewApp {
                             && !h.value.trim().is_empty()
                             && !h.value.contains("{{")
                             && vault::looks_private(&h.key)
+                            && json_error.is_none()
                     })
                     .map(|(i, h)| (i, h.key.trim().to_string()))
                     .collect();
@@ -3558,7 +3585,15 @@ impl OlloViewApp {
                 let reserve = if auto.is_empty() { 0.0 } else { 30.0 };
                 let table_h = (ui.available_height() - reserve).max(80.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), table_h), |ui| {
-                    changed |= kv_table_vault(ui, "headers", &mut draft.headers, Some(&self.store), &mut removed_header);
+                    if self.headers_as_json {
+                        // La bóveda pudo añadir una fila en este mismo cuadro.
+                        json.sync(&draft.headers);
+                        if body_code_editor(ui, &mut json.text, RawType::Json) {
+                            changed |= json.apply(&mut draft.headers);
+                        }
+                    } else {
+                        changed |= kv_table_vault(ui, "headers", &mut draft.headers, Some(&self.store), &mut removed_header);
+                    }
                 });
                 if !auto.is_empty() {
                     ui.add_space(4.0);

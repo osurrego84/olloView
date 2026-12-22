@@ -8,6 +8,7 @@ mod checks;
 mod codegen;
 mod curl;
 mod format;
+mod headers_json;
 mod history;
 mod http;
 mod logo_raster;

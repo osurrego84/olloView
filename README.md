@@ -44,6 +44,7 @@ Tema claro y oscuro con botones amarillos en forma de píldora, tarjetas limpias
 - **Arrastrar para mover** (clic sostenido): reordena un request, pásalo a otra carpeta o a otra colección; una línea amarilla marca dónde quedará.
 - **Guardar todo** con Ctrl+S: guarda todas las pestañas con cambios y los flujos.
 - **Exportar / importar todo olloView** (menú Archivo): ajustes, colecciones, entornos, globales, flujos, mocks y paquetes en un archivo (sin historial ni secretos de la bóveda) para llevarlo a otro equipo o versión. Al importar se guarda una copia de seguridad y lo que no encaje con la versión se repara y queda por defecto.
+- **Headers como tabla o JSON**: en la pestaña Headers, el selector Tabla / JSON muestra los mismos headers como `{ "Nombre": "valor" }`; los cambios se aplican al escribir y una línea con `//` es un header desactivado. Si el JSON tiene un error, se indica la línea y se conservan los últimos headers válidos.
 - **Comentarios `//` en los body**: en JSON (y en Text cuando el resultado es JSON) lo que va después de `//` es un comentario: se ve en verde y no se envía; las comas que quedan colgando se quitan.
 - **Mocks** (Herramientas → Mocks, o **Crear mock** desde cualquier respuesta): servidores de respuestas falsas en `http://localhost:3000`.
   - Rutas con método y partes variables (`/clientes/:id`, `/api/*`) y una respuesta estándar con status, headers, body y retardo para simular errores y lentitud.
